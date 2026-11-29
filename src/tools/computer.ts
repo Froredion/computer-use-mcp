@@ -13,6 +13,7 @@ import {toKeys} from '../utils/xdotoolStringToKeys.js';
 import {jsonResult} from '../utils/response.js';
 import {grabScreen} from '../utils/screenshot.js';
 import {getApiImageSize, getSizeToApiScale} from '../utils/scaling.js';
+import {drag, moveRelative, type DragButton} from '../utils/pointer.js';
 
 // Configure nut-js
 mouse.config.autoDelayMs = 100;
@@ -77,6 +78,13 @@ const ActionEnum = z.enum([
 	'mouse_move',
 	'left_click',
 	'left_click_drag',
+	'right_click_drag',
+	'middle_click_drag',
+	'left_mouse_down',
+	'left_mouse_up',
+	'mouse_move_relative',
+	'hold_key',
+	'wait',
 	'right_click',
 	'middle_click',
 	'double_click',
@@ -91,7 +99,14 @@ const actionDescription = `The action to perform. The available actions are:
 * get_cursor_position: Get the current (x, y) pixel coordinate of the cursor on the screen.
 * mouse_move: Move the cursor to a specified (x, y) pixel coordinate on the screen.
 * left_click: Click the left mouse button. If coordinate is provided, moves to that position first.
-* left_click_drag: Click and drag the cursor to a specified (x, y) pixel coordinate on the screen.
+* left_click_drag: Press the left button at start_coordinate (or the current cursor position if omitted), move smoothly to coordinate, and release. Works for drag-and-drop, sliders, selections and in-game drag detectors.
+* right_click_drag: Same as left_click_drag with the right button. In 3D apps and games (e.g. Roblox) this rotates the camera; the camera turns by the distance dragged, not to a point.
+* middle_click_drag: Same as left_click_drag with the middle button (pans in many 3D/CAD apps).
+* left_mouse_down: Press and hold the left button (at coordinate if provided). Follow with mouse_move / mouse_move_relative and left_mouse_up for custom drags or held clicks.
+* left_mouse_up: Release the left button (at coordinate if provided).
+* mouse_move_relative: Move the mouse by offset (dx, dy) in screenshot pixels as relative motion. Use this to turn a game camera when the cursor is locked (first person, shift-lock), where absolute moves do nothing. Positive dx turns right, positive dy looks down.
+* hold_key: Hold a key or key-combination (text) for duration seconds, e.g. "w" for 2 to walk forward in a game. Max 10 seconds.
+* wait: Wait for duration seconds (max 10), e.g. for an animation or load, before the next screenshot.
 * right_click: Click the right mouse button. If coordinate is provided, moves to that position first.
 * middle_click: Click the middle mouse button. If coordinate is provided, moves to that position first.
 * double_click: Double-click the left mouse button. If coordinate is provided, moves to that position first.
@@ -130,6 +145,9 @@ export function registerComputer(server: McpServer): void {
 				action: ActionEnum.describe(actionDescription),
 				coordinate: coordinateSchema.optional(),
 				text: z.string().optional().describe('Text to type or key command to execute'),
+				start_coordinate: coordinateSchema.optional().describe('(x, y): Where a *_click_drag starts. Defaults to the current cursor position.'),
+				offset: z.array(z.number()).length(2).optional().describe('(dx, dy): Relative movement in screenshot pixels, for mouse_move_relative'),
+				duration: z.number().positive().max(10).optional().describe('Seconds, for hold_key and wait'),
 			}).strict(),
 			// Note: No outputSchema because this tool returns varying content types including images
 			annotations: {
@@ -137,24 +155,37 @@ export function registerComputer(server: McpServer): void {
 			},
 		},
 		async (args) => {
-			const {action, coordinate, text} = args as {action: z.infer<typeof ActionEnum>; coordinate?: [number, number]; text?: string};
+			const {
+				action, coordinate, text, start_coordinate: startCoordinate, offset, duration,
+			} = args as {
+				action: z.infer<typeof ActionEnum>;
+				coordinate?: [number, number];
+				text?: string;
+				start_coordinate?: [number, number];
+				offset?: [number, number];
+				duration?: number;
+			};
 
-			// Scale coordinates from API image space to logical screen space
-			let scaledCoordinate = coordinate;
-			if (coordinate) {
-				const scale = await getApiToLogicalScale();
-				scaledCoordinate = [
-					Math.round(coordinate[0] * scale),
-					Math.round(coordinate[1] * scale),
-				];
+			const scale = await getApiToLogicalScale();
 
-				// Validate coordinates are within display bounds
-				const [x, y] = scaledCoordinate;
+			// Scale coordinates from API image space to logical screen space, and check they're on screen
+			const toLogical = async (c: [number, number] | undefined, name: string): Promise<[number, number] | undefined> => {
+				if (!c) {
+					return undefined;
+				}
+
+				const [x, y] = [Math.round(c[0] * scale), Math.round(c[1] * scale)];
 				const [width, height] = [await screen.width(), await screen.height()];
 				if (x < 0 || x >= width || y < 0 || y >= height) {
-					throw new Error(`Coordinates (${x}, ${y}) are outside display bounds of ${width}x${height}`);
+					const [apiWidth, apiHeight] = [Math.floor(width / scale), Math.floor(height / scale)];
+					throw new Error(`${name} (${c[0]}, ${c[1]}) is outside the screenshot bounds of ${apiWidth}x${apiHeight}`);
 				}
-			}
+
+				return [x, y];
+			};
+
+			const scaledCoordinate = await toLogical(coordinate, 'coordinate');
+			const scaledStart = await toLogical(startCoordinate, 'start_coordinate');
 
 			// Implement system actions using nut-js
 			switch (action) {
@@ -186,7 +217,6 @@ export function registerComputer(server: McpServer): void {
 
 				case 'get_cursor_position': {
 					const pos = await mouse.getPosition();
-					const scale = await getApiToLogicalScale();
 					// Return coordinates in API image space (scaled down from logical)
 					// so Claude can correlate with what it sees in screenshots
 					return jsonResult({
@@ -213,14 +243,68 @@ export function registerComputer(server: McpServer): void {
 					return jsonResult({ok: true});
 				}
 
-				case 'left_click_drag': {
+				case 'left_click_drag':
+				case 'right_click_drag':
+				case 'middle_click_drag': {
 					if (!scaledCoordinate) {
-						throw new Error('Coordinate required for left_click_drag');
+						throw new Error(`Coordinate required for ${action}`);
 					}
 
-					await mouse.pressButton(Button.LEFT);
-					await mouse.setPosition(new Point(scaledCoordinate[0], scaledCoordinate[1]));
-					await mouse.releaseButton(Button.LEFT);
+					const from = scaledStart ? {x: scaledStart[0], y: scaledStart[1]} : await mouse.getPosition();
+					const button = action.split('_')[0] as DragButton;
+					await drag(button, {x: from.x, y: from.y}, {x: scaledCoordinate[0], y: scaledCoordinate[1]});
+					return jsonResult({ok: true});
+				}
+
+				case 'left_mouse_down':
+				case 'left_mouse_up': {
+					if (scaledCoordinate) {
+						await mouse.setPosition(new Point(scaledCoordinate[0], scaledCoordinate[1]));
+					}
+
+					await (action === 'left_mouse_down' ? mouse.pressButton(Button.LEFT) : mouse.releaseButton(Button.LEFT));
+					return jsonResult({ok: true});
+				}
+
+				case 'mouse_move_relative': {
+					if (!offset) {
+						throw new Error('offset (dx, dy) required for mouse_move_relative');
+					}
+
+					await moveRelative(Math.round(offset[0] * scale), Math.round(offset[1] * scale));
+					return jsonResult({ok: true});
+				}
+
+				case 'hold_key': {
+					if (!text) {
+						throw new Error('Text required for hold_key');
+					}
+
+					if (!duration) {
+						throw new Error('duration (seconds) required for hold_key');
+					}
+
+					const keys = toKeys(text);
+					await keyboard.pressKey(...keys);
+					try {
+						await new Promise((resolve) => {
+							setTimeout(resolve, duration * 1000);
+						});
+					} finally {
+						await keyboard.releaseKey(...keys);
+					}
+
+					return jsonResult({ok: true});
+				}
+
+				case 'wait': {
+					if (!duration) {
+						throw new Error('duration (seconds) required for wait');
+					}
+
+					await new Promise((resolve) => {
+						setTimeout(resolve, duration * 1000);
+					});
 					return jsonResult({ok: true});
 				}
 
@@ -313,7 +397,6 @@ export function registerComputer(server: McpServer): void {
 
 					// Calculate cursor position in API image coordinates
 					// cursor is in logical coords, need to convert to API image coords
-					const scale = await getApiToLogicalScale();
 					const cursorInImageX = Math.floor(cursorPos.x / scale);
 					const cursorInImageY = Math.floor(cursorPos.y / scale);
 
