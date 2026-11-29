@@ -10,6 +10,11 @@ const holdMs = 80;
 /** Roughly one frame at 60fps between drag steps. */
 const stepMs = 16;
 
+/** Ease in-out over t in [0, 1], so moves start and end slowly like a hand would. */
+export function easeInOut(t: number): number {
+	return t < 0.5 ? 2 * t * t : 1 - ((((-2 * t) + 2) ** 2) / 2);
+}
+
 /**
  * Points along an eased path from `from` to `to`, excluding `from` and ending exactly on `to`.
  *
@@ -22,9 +27,7 @@ export function dragPath(from: XY, to: XY, steps?: number): XY[] {
 	const count = steps ?? Math.min(60, Math.max(10, Math.round(distance / 15)));
 	const points: XY[] = [];
 	for (let i = 1; i <= count; i++) {
-		const t = i / count;
-		// Ease in-out, so the start and end of the drag move slowly like a hand would
-		const e = t < 0.5 ? 2 * t * t : 1 - ((((-2 * t) + 2) ** 2) / 2);
+		const e = easeInOut(i / count);
 		points.push({
 			x: Math.round(from.x + ((to.x - from.x) * e)),
 			y: Math.round(from.y + ((to.y - from.y) * e)),

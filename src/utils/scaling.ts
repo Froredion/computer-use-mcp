@@ -37,3 +37,21 @@ export function getApiImageSize(logicalWidth: number, logicalHeight: number): {w
 		height: Math.floor(logicalHeight * scale),
 	};
 }
+
+/** Logical screen size and the factor that turns screenshot coordinates into logical ones. */
+export type ScreenSpace = {scale: number; width: number; height: number};
+
+/**
+ * Scale a coordinate from screenshot space to logical screen space, and check it's on screen.
+ * `name` is used in the error, e.g. "coordinate" or "tracks[0][2].coordinate".
+ */
+export function toLogicalPoint(c: readonly [number, number], name: string, space: ScreenSpace): [number, number] {
+	const {scale, width, height} = space;
+	const [x, y] = [Math.round(c[0] * scale), Math.round(c[1] * scale)];
+	if (x < 0 || x >= width || y < 0 || y >= height) {
+		const [apiWidth, apiHeight] = [Math.floor(width / scale), Math.floor(height / scale)];
+		throw new Error(`${name} (${c[0]}, ${c[1]}) is outside the screenshot bounds of ${apiWidth}x${apiHeight}`);
+	}
+
+	return [x, y];
+}
