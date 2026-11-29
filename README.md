@@ -3,9 +3,10 @@
 💻 A Model Context Protocol server for Claude to control your computer. This is very similar to [computer use](https://docs.anthropic.com/en/docs/build-with-claude/computer-use), but easy to set up and use locally.
 
 > [!NOTE]
-> This is a fork of [domdomegg/computer-use-mcp](https://github.com/domdomegg/computer-use-mcp) with fixes for Windows:
+> This is a fork of [domdomegg/computer-use-mcp](https://github.com/domdomegg/computer-use-mcp) with fixes for Windows and for driving games:
 > - **Screenshots fall back to a native Windows capture.** Upstream's only fallback when nut.js can't grab the screen is macOS's `screencapture`, so on Windows any capture failure surfaced as a confusing `spawnSync screencapture ENOENT`. Windows now falls back to PowerShell + System.Drawing, and if that fails too the error says why.
-> - **Clicks line up under Windows display scaling.** Screenshots are sized from the logical screen size rather than the physical capture, which previously put clicks and the cursor crosshair in the wrong place on setups like a 1920x1080 display at 150% scaling.
+> - **Clicks line up under Windows display scaling.** Screenshots are sized from the logical screen size rather than the physical capture, which previously put clicks and the cursor crosshair in the wrong place on setups like a 1920x1080 di
+> - **Drags and camera control work in games (e.g. Roblox).** Upstream's drag pressed the button and teleported the cursor in a single event 1 ms later, with zero mouse delta, so apps that read per-frame input treated it as a click and 3D cameras never turned. Drags now take a `start_coordinate` and move in eased steps; on macOS each event carries a real delta. New actions: `right_click_drag`, `middle_click_drag`, `mouse_move_relative` (turns a locked first-person camera), `left_mouse_down`/`left_mouse_up`, `hold_key` (e.g. hold W to walk) and `wait`.splay at 150% scaling.
 
 Here's Claude Haiku 4.5 changing my desktop background (4x speed):
 
