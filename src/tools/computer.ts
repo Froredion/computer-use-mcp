@@ -12,8 +12,14 @@ import sharp from 'sharp';
 import {toKeys} from '../utils/xdotoolStringToKeys.js';
 import {jsonResult} from '../utils/response.js';
 import {grabScreen} from '../utils/screenshot.js';
-import {getApiImageSize, getSizeToApiScale} from '../utils/scaling.js';
+import {
+	getApiImageSize, getSizeToApiScale, toLogicalPoint, type ScreenSpace,
+} from '../utils/scaling.js';
 import {drag, moveRelative, type DragButton} from '../utils/pointer.js';
+import {
+	compileSequence, playWithNut, sequenceSchema, type Sequence,
+} from '../utils/sequence.js';
+import {playOnMac} from '../utils/sequenceMac.js';
 
 // Configure nut-js
 mouse.config.autoDelayMs = 100;
@@ -91,6 +97,7 @@ const ActionEnum = z.enum([
 	'scroll',
 	'get_screenshot',
 	'get_cursor_position',
+	'run_sequence',
 ]);
 
 const actionDescription = `The action to perform. The available actions are:
@@ -111,7 +118,13 @@ const actionDescription = `The action to perform. The available actions are:
 * middle_click: Click the middle mouse button. If coordinate is provided, moves to that position first.
 * double_click: Double-click the left mouse button. If coordinate is provided, moves to that position first.
 * scroll: Scroll the screen in a specified direction. Requires coordinate (moves there first) and text parameter with direction: "up", "down", "left", or "right". Optionally append ":N" to scroll N pixels (default 300), e.g. "down:500".
-* get_screenshot: Take a screenshot of the screen.`;
+* get_screenshot: Take a screenshot of the screen.
+* run_sequence: Play a timed choreography of inputs in one call, with millisecond timing and no screenshots in between (see sequence).`;
+
+const sequenceDescription = `For run_sequence. Use it when input must be timed or simultaneous, which separate tool calls are too slow for: walking while turning a game camera, holding keys for exact times, key combos held during a drag, timed drags.
+tracks all start together at t=0; steps in a track run one after another. Step actions: key, key_down, key_up, hold_key (text + duration), type (text), click (button?, coordinate?, count?), mouse_down / mouse_up (button?, coordinate?), mouse_move (coordinate, duration? = eased glide), mouse_move_relative (offset, duration?), drag (button?, start_coordinate?, coordinate, duration?), scroll (text "down:600", coordinate?, duration?), wait (duration). Durations are seconds; coordinates and offsets are screenshot pixels. Max 60 s in total. Keys or buttons still held at the end are released. Returns planned vs actual time and the timing drift; take a screenshot afterwards to see the result.
+Example, walk forward 2 s while right-dragging the camera to turn, then jump:
+{"tracks": [[{"action": "hold_key", "text": "w", "duration": 2}, {"action": "key", "text": "space"}], [{"action": "wait", "duration": 0.3}, {"action": "mouse_down", "button": "right", "coordinate": [700, 400]}, {"action": "mouse_move_relative", "offset": [300, 0], "duration": 1.5}, {"action": "mouse_up", "button": "right"}]]}`;
 
 const toolDescription = `Use a mouse and keyboard to interact with a computer, and take screenshots.
 * This is an interface to a desktop GUI. You do not have access to a terminal or applications menu. You must click on desktop icons to start applications.
@@ -148,6 +161,7 @@ export function registerComputer(server: McpServer): void {
 				start_coordinate: coordinateSchema.optional().describe('(x, y): Where a *_click_drag starts. Defaults to the current cursor position.'),
 				offset: z.array(z.number()).length(2).optional().describe('(dx, dy): Relative movement in screenshot pixels, for mouse_move_relative'),
 				duration: z.number().positive().max(10).optional().describe('Seconds, for hold_key and wait'),
+				sequence: sequenceSchema.optional().describe(sequenceDescription),
 			}).strict(),
 			// Note: No outputSchema because this tool returns varying content types including images
 			annotations: {
@@ -156,7 +170,7 @@ export function registerComputer(server: McpServer): void {
 		},
 		async (args) => {
 			const {
-				action, coordinate, text, start_coordinate: startCoordinate, offset, duration,
+				action, coordinate, text, start_coordinate: startCoordinate, offset, duration, sequence,
 			} = args as {
 				action: z.infer<typeof ActionEnum>;
 				coordinate?: [number, number];
@@ -164,31 +178,31 @@ export function registerComputer(server: McpServer): void {
 				start_coordinate?: [number, number];
 				offset?: [number, number];
 				duration?: number;
+				sequence?: Sequence;
 			};
 
 			const scale = await getApiToLogicalScale();
+			const space: ScreenSpace = {scale, width: await screen.width(), height: await screen.height()};
 
 			// Scale coordinates from API image space to logical screen space, and check they're on screen
-			const toLogical = async (c: [number, number] | undefined, name: string): Promise<[number, number] | undefined> => {
-				if (!c) {
-					return undefined;
-				}
+			const toLogical = (c: [number, number] | undefined, name: string) => (c ? toLogicalPoint(c, name, space) : undefined);
 
-				const [x, y] = [Math.round(c[0] * scale), Math.round(c[1] * scale)];
-				const [width, height] = [await screen.width(), await screen.height()];
-				if (x < 0 || x >= width || y < 0 || y >= height) {
-					const [apiWidth, apiHeight] = [Math.floor(width / scale), Math.floor(height / scale)];
-					throw new Error(`${name} (${c[0]}, ${c[1]}) is outside the screenshot bounds of ${apiWidth}x${apiHeight}`);
-				}
-
-				return [x, y];
-			};
-
-			const scaledCoordinate = await toLogical(coordinate, 'coordinate');
-			const scaledStart = await toLogical(startCoordinate, 'start_coordinate');
+			const scaledCoordinate = toLogical(coordinate, 'coordinate');
+			const scaledStart = toLogical(startCoordinate, 'start_coordinate');
 
 			// Implement system actions using nut-js
 			switch (action) {
+				case 'run_sequence': {
+					if (!sequence) {
+						throw new Error('sequence ({tracks: [[step, ...], ...]}) required for run_sequence');
+					}
+
+					// Validate the whole sequence before sending anything
+					const compiled = compileSequence(sequence, space);
+					const nativeMac = process.platform === 'darwin' && !process.env.COMPUTER_USE_MCP_NO_NATIVE_INPUT;
+					return jsonResult(nativeMac ? await playOnMac(compiled) : await playWithNut(compiled));
+				}
+
 				case 'key': {
 					if (!text) {
 						throw new Error('Text required for key');
