@@ -1,0 +1,254 @@
+import {mouse, Point, Button} from '@nut-tree-fork/nut-js';
+import {helperCall} from './perceptionHelper.js';
+import {
+	changedPixels, changeMinPixels, findInOcr, findInTree, formatTree, intersect, pickMatch,
+	pressTarget, regionToLogical, thumbWidth, toScreenshotBox, type AxNode, type Match, type OcrLine, type Rect,
+} from './perception.js';
+import type {ScreenSpace} from './scaling.js';
+
+/*
+ * The image-free perception actions. Everything here reads the screen through the Swift helper
+ * (Accessibility tree, Vision OCR, small captures) and answers in screenshot coordinates.
+ */
+
+type Tree = {
+	walk: number;
+	app: string;
+	pid: number;
+	window?: {title: string; x: number; y: number; w: number; h: number};
+	nodes: AxNode[];
+	truncated: boolean;
+};
+
+const ms = (t0: number) => Math.round(performance.now() - t0);
+const screenRect = (space: ScreenSpace): Rect => ({
+	x: 0, y: 0, w: space.width, h: space.height,
+});
+
+/** Which app and window to read: the frontmost app's focused window unless named. */
+export type Target = {app?: string | undefined; window?: string | undefined};
+
+async function getTree(target: Target): Promise<Tree> {
+	return helperCall<Tree>('tree', {
+		app: target.app, window: target.window, maxDepth: 60, maxNodes: 6000,
+	});
+}
+
+export async function uiTree(target: Target, space: ScreenSpace): Promise<string> {
+	const t0 = performance.now();
+	const tree = await getTree(target);
+	const {text, lines, omitted} = formatTree(tree.nodes, {screen: screenRect(space), scale: space.scale});
+	const w = tree.window;
+	const header = [
+		`app ${JSON.stringify(tree.app)}`,
+		w ? `window ${JSON.stringify(w.title)} ${toScreenshotBox(w, space.scale).width}x${toScreenshotBox(w, space.scale).height}` : '',
+		`${lines} of ${tree.nodes.length} elements shown${omitted ? `, ${omitted} cut` : ''}${tree.truncated ? ' (walk hit its node cap)' : ''}`,
+		`${ms(t0)} ms`,
+		'format: role "label" [value=…] [disabled] [focused] @centre_x,centre_y widthxheight (screenshot pixels)',
+	].filter(Boolean).join(' | ');
+	return `${header}\n${text}`;
+}
+
+export type FindResult = {matches: Match[]; tree: Tree; ms: number; searched: ('ax' | 'ocr')[]};
+
+/**
+ * Search the Accessibility tree, then on-screen text (OCR) over the window if AX found nothing.
+ * `ocr: false` skips the fallback, for polling loops that run OCR less often than they read the tree.
+ */
+export async function findText(text: string, role: string | undefined, target: Target, space: ScreenSpace, ocr = true): Promise<FindResult> {
+	const t0 = performance.now();
+	const screen = screenRect(space);
+	const tree = await getTree(target);
+	const matches = findInTree(tree.nodes, text, screen, role);
+	if (matches.length > 0 || role || !ocr) {
+		// OCR has no roles, so a role-filtered search stops at the tree
+		return {
+			matches, tree, ms: ms(t0), searched: ['ax'],
+		};
+	}
+
+	const region = (tree.window && intersect(tree.window, screen)) ?? screen;
+	const recognised = await helperCall<{lines: OcrLine[]}>('ocrfind', {...region, text}, 120_000);
+	return {
+		matches: findInOcr(recognised.lines, text), tree, ms: ms(t0), searched: ['ax', 'ocr'],
+	};
+}
+
+export function describeMatch(m: Match, scale: number) {
+	const box = toScreenshotBox(m.rect, scale);
+	return {
+		source: m.source,
+		text: m.text.length > 80 ? `${m.text.slice(0, 79)}…` : m.text,
+		...(m.role ? {role: m.role.replace(/^AX/, '').toLowerCase()} : {}),
+		match: m.match,
+		confidence: m.confidence,
+		center: box.center,
+		box: [box.x, box.y, box.width, box.height],
+		...(m.enabled === false ? {enabled: false} : {}),
+	};
+}
+
+const candidateLine = (scale: number) => (m: Match, i: number) => {
+	const d = describeMatch(m, scale);
+	return `  [${i}] ${d.source} ${d.role ?? 'text'} ${JSON.stringify(d.text)} at (${d.center.join(', ')})`;
+};
+
+export async function find(text: string, role: string | undefined, target: Target, space: ScreenSpace) {
+	const r = await findText(text, role, target, space);
+	return {
+		matches: r.matches.slice(0, 20).map((m) => describeMatch(m, space.scale)),
+		...(r.matches.length > 20 ? {more: r.matches.length - 20} : {}),
+		searched: r.searched,
+		app: r.tree.app,
+		ms: r.ms,
+	};
+}
+
+export type ClickButton = 'left' | 'right' | 'middle' | 'double';
+
+/**
+ * Find text and click it, with the real mouse at the match's centre: the same input a person (or
+ * left_click) gives, so hover, focus and app-specific click handling all behave normally.
+ *
+ * Accessibility reports elements even when something covers them (Chrome's help bubbles, a dialog,
+ * another window), and a blind click would land on the cover. So for an AX match the click point is
+ * hit-tested first. If it is covered, a pressable element (button, link, checkbox, menu item…) is
+ * pressed through AXPress instead, which doesn't depend on what's on top; anything else is an error
+ * naming the cover. OCR matches need no check: OCR only sees what is on top.
+ */
+export async function clickText(
+	opts: Target & {text: string; role?: string | undefined; button?: ClickButton | undefined; index?: number | undefined},
+	space: ScreenSpace,
+) {
+	const t0 = performance.now();
+	const r = await findText(opts.text, opts.role, opts, space);
+	const target = pickMatch(r.matches, opts.text, opts.index, candidateLine(space.scale));
+	const button = opts.button ?? 'left';
+	const cx = Math.round(target.rect.x + (target.rect.w / 2));
+	const cy = Math.round(target.rect.y + (target.rect.h / 2));
+	let coveredBy: string | undefined;
+	if (target.source === 'ax' && target.node !== undefined) {
+		const hit = await helperCall<{ok: boolean; hit?: string}>('hittest', {
+			walk: r.tree.walk, i: target.node, x: cx, y: cy,
+		});
+		if (!hit.ok) {
+			coveredBy = hit.hit ?? 'something else';
+			const pressable = pressTarget(r.tree.nodes, target.node);
+			if (!pressable || button !== 'left') {
+				throw new Error(`"${opts.text}" is covered by ${coveredBy} at (${toScreenshotBox(target.rect, space.scale).center.join(', ')}), so a click would land on that instead${pressable ? '; only a left click can be done another way (AXPress)' : ''}. Close or move what covers it, or take a screenshot to look.`);
+			}
+
+			const pressed = await helperCall<{pressed: boolean; err?: number}>('press', {walk: r.tree.walk, i: pressable.i});
+			if (!pressed.pressed) {
+				throw new Error(`"${opts.text}" is covered by ${coveredBy}, and pressing it through Accessibility failed (AXError ${pressed.err}).`);
+			}
+
+			return {
+				clicked: describeMatch(target, space.scale), method: 'AXPress', covered_by: coveredBy, ms: ms(t0),
+			};
+		}
+	}
+
+	await mouse.setPosition(new Point(cx, cy));
+	if (button === 'double') {
+		await mouse.doubleClick(Button.LEFT);
+	} else {
+		await mouse.click({left: Button.LEFT, right: Button.RIGHT, middle: Button.MIDDLE}[button]);
+	}
+
+	return {
+		clicked: describeMatch(target, space.scale), method: 'mouse', ms: ms(t0),
+	};
+}
+
+const sleep = async (t: number) => new Promise<void>((resolve) => {
+	setTimeout(resolve, t);
+});
+
+type Thumb = {w: number; h: number; gray: string};
+
+/** Poll locally until text appears (or is gone), or the region's pixels change. Throws on timeout. */
+export async function waitFor(
+	opts: Target & {text?: string | undefined; role?: string | undefined; gone?: boolean | undefined; change?: {region?: number[]} | undefined; timeout: number},
+	space: ScreenSpace,
+) {
+	const t0 = performance.now();
+	const deadline = t0 + (opts.timeout * 1000);
+	const interval = 100;
+	let polls = 0;
+
+	if (opts.change) {
+		const rect = opts.change.region ? regionToLogical(opts.change.region, space.scale, space) : screenRect(space);
+		const grab = async () => {
+			const t = await helperCall<Thumb>('thumb', {...rect, maxw: thumbWidth(rect.w)});
+			return Buffer.from(t.gray, 'base64');
+		};
+
+		const base = await grab();
+		for (;;) {
+			const left = deadline - performance.now();
+			if (left <= 0) {
+				break;
+			}
+
+			// eslint-disable-next-line no-await-in-loop
+			await sleep(Math.min(interval, left));
+			// eslint-disable-next-line no-await-in-loop
+			const cur = await grab();
+			polls += 1;
+			const changed = changedPixels(base, cur);
+			if (changed > changeMinPixels) {
+				return {
+					met: 'changed', elapsed_ms: ms(t0), polls, changed_fraction: Math.round((changed / cur.length) * 10000) / 10000,
+				};
+			}
+		}
+
+		throw new Error(`wait_for timed out after ${opts.timeout} s: the region did not change (${polls} checks)`);
+	}
+
+	if (!opts.text) {
+		throw new Error('wait_for needs text (optionally with gone: true) or change');
+	}
+
+	// The tree is read every poll (~10-50 ms); OCR (~100-300 ms) at most every ocrEveryMs, so text
+	// the tree can see is caught within about one interval. Waiting for "gone" always confirms with
+	// OCR, since find only falls back to it once the tree no longer has the text.
+	const ocrEveryMs = 500;
+	let lastOcr = -Infinity;
+	for (;;) {
+		const useOcr = Boolean(opts.gone) || performance.now() - lastOcr >= ocrEveryMs;
+		// eslint-disable-next-line no-await-in-loop
+		const r = await findText(opts.text, opts.role, opts, space, useOcr);
+		if (r.searched.includes('ocr')) {
+			lastOcr = performance.now();
+		}
+
+		polls += 1;
+		const present = r.matches.length > 0;
+		if (present !== Boolean(opts.gone)) {
+			return {
+				met: opts.gone ? 'gone' : 'found',
+				elapsed_ms: ms(t0),
+				polls,
+				...(present ? {match: describeMatch(r.matches[0]!, space.scale)} : {}),
+			};
+		}
+
+		const left = deadline - performance.now();
+		if (left <= 0) {
+			break;
+		}
+
+		// eslint-disable-next-line no-await-in-loop
+		await sleep(Math.min(interval, left));
+	}
+
+	throw new Error(`wait_for timed out after ${opts.timeout} s: "${opts.text}" ${opts.gone ? 'is still showing' : 'never appeared'} (${polls} checks)`);
+}
+
+export async function pixel(logical: [number, number]) {
+	const t0 = performance.now();
+	const r = await helperCall<{hex: string}>('pixel', {x: logical[0], y: logical[1]});
+	return {hex: r.hex, ms: ms(t0)};
+}
