@@ -151,6 +151,41 @@ export async function drag(button: DragButton, from: XY, to: XY): Promise<void> 
 }
 
 /**
+ * Move the real pointer to `to` along an eased path over about `ms`, instead of warping it there:
+ * for people watching or recording, so they can follow where it goes. Logical screen coordinates.
+ * On macOS it is one osascript run (which adds its start-up time, ~50-100 ms, before the move).
+ */
+export async function glidePointer(to: XY, ms: number): Promise<void> {
+	const from = await mouse.getPosition();
+	if (ms <= 0 || Math.hypot(to.x - from.x, to.y - from.y) < 3) {
+		await mouse.setPosition(new Point(to.x, to.y));
+		return;
+	}
+
+	const steps = Math.max(2, Math.round(ms / stepMs));
+	const path = dragPath(from, to, steps);
+	const pause = ms / steps;
+	if (macNativeInput()) {
+		const ops: MacOp[] = [];
+		let previous: XY = from;
+		for (const p of path) {
+			ops.push(['move', p.x, p.y, p.x - previous.x, p.y - previous.y], ['sleep', pause]);
+			previous = p;
+		}
+
+		runMac(ops);
+		return;
+	}
+
+	for (const p of path) {
+		// eslint-disable-next-line no-await-in-loop
+		await mouse.setPosition(new Point(p.x, p.y));
+		// eslint-disable-next-line no-await-in-loop
+		await sleep(pause);
+	}
+}
+
+/**
  * Windows: relative SendInput moves (MOUSEEVENTF_MOVE without ABSOLUTE), which reach games
  * reading raw input as real deltas even when the cursor is locked.
  */

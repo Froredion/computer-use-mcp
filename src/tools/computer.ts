@@ -4,7 +4,6 @@ import {z} from 'zod';
 import {
 	mouse,
 	keyboard,
-	Point,
 	screen,
 	Button,
 	Key,
@@ -29,6 +28,10 @@ import {
 	runScript, scriptSchema, validateScript, type ResolvedStep, type ScriptDeps, type ScriptResult,
 } from '../utils/script.js';
 import {assertPerceptionSupported} from '../utils/perceptionHelper.js';
+import {
+	actionLabel, overlay, overlaySettings, stepCaption,
+} from '../utils/overlay.js';
+import {Presenter} from '../utils/presenter.js';
 
 // Configure nut-js
 mouse.config.autoDelayMs = 100;
@@ -181,7 +184,10 @@ Finding and checking without screenshots (macOS):
 * Example: {"action": "click_text", "text": "Export", "role": "button"}, then {"action": "wait_for", "text": "Export complete", "timeout": 30}.
 
 Doing a whole job in one call:
-* When you can predict the steps of a job, send them all as one run_script instead of one call per step: each call costs you seconds of round trip, while a script runs its steps in milliseconds each and stops with the reason and a ui_tree if anything goes wrong.`;
+* When you can predict the steps of a job, send them all as one run_script instead of one call per step: each call costs you seconds of round trip, while a script runs its steps in milliseconds each and stops with the reason and a ui_tree if anything goes wrong.
+
+Showing a person what you do (macOS):
+* show: true on any call draws an on-screen overlay for people watching or recording: a pink agent cursor that glides to each target before the click (~0.2 s per mouse action), click ripples, the keys and text being typed, and run_script's current step. It never appears in what ui_tree, find, wait_for or pixel read. real_mouse_glide: true moves the real pointer smoothly instead of jumping. Leave both off unless asked; the server may also have them on by default.`;
 
 const coordinateSchema = z
 	.array(z.number())
@@ -189,6 +195,11 @@ const coordinateSchema = z
 	.describe('(x, y): The x (pixels from the left edge) and y (pixels from the top edge) coordinates');
 
 export function registerComputer(server: McpServer): void {
+	// With the overlay on by default, start its helper now, so the first call's events aren't lost to its start-up
+	if (overlaySettings({}).show) {
+		overlay.ensure();
+	}
+
 	server.registerTool(
 		'computer',
 		{
@@ -214,6 +225,8 @@ export function registerComputer(server: McpServer): void {
 					region: z.array(z.number()).length(4).optional().describe('[x, y, width, height] in screenshot pixels; default the whole screen'),
 				}).strict().optional().describe('For wait_for: wait until the pixels in region change'),
 				timeout: z.number().positive().max(120).optional().describe('For wait_for: seconds to wait before giving up (default 10, max 120)'),
+				show: z.boolean().optional().describe('Show what this call does on screen for people watching or recording (macOS): agent cursor, click ripples, key HUD, step captions. Adds a ~0.2 s glide before each mouse action. Default: the server\'s COMPUTER_USE_MCP_OVERLAY setting (off unless set)'),
+				real_mouse_glide: z.boolean().optional().describe('Move the real pointer smoothly to each target instead of jumping. Default: COMPUTER_USE_MCP_GLIDE (off unless set)'),
 			}).strict(),
 			// Note: No outputSchema because this tool returns varying content types including images
 			annotations: {
@@ -221,8 +234,10 @@ export function registerComputer(server: McpServer): void {
 			},
 		},
 		async (args) => {
-			const a = args as ActionArgs & {script?: unknown; on_fail_screenshot?: boolean};
+			const a = args as ActionArgs & {script?: unknown; on_fail_screenshot?: boolean; show?: boolean; real_mouse_glide?: boolean};
 			const space = await getSpace();
+			const show = new Presenter(overlaySettings(a));
+			await show.ready();
 			if (a.action === 'run_script') {
 				if (a.script === undefined) {
 					throw new Error('script ([step, ...]) required for run_script');
@@ -233,10 +248,16 @@ export function registerComputer(server: McpServer): void {
 					assertPerceptionSupported();
 				}
 
-				return scriptResultToTool(await runScript(validated, scriptDeps(space), {onFailScreenshot: a.on_fail_screenshot}));
+				const result = await runScript(validated, scriptDeps(space, show), {onFailScreenshot: a.on_fail_screenshot});
+				show.caption(result.ok ? `✓ done, ${validated.steps.length} steps` : `✗ step ${(result.failed_step ?? 0) + 1} failed`, 2);
+				return scriptResultToTool(result);
 			}
 
-			return performAction(a, space);
+			if (a.action !== 'get_screenshot' && a.action !== 'get_cursor_position') {
+				show.caption(actionLabel(a), 1.5);
+			}
+
+			return performAction(a, space, show);
 		},
 	);
 }
@@ -264,8 +285,20 @@ async function getSpace(): Promise<ScreenSpace> {
 	return {scale, width: await screen.width(), height: await screen.height()};
 }
 
+/** Outline a find/wait_for match (screenshot-pixel box) on the overlay. */
+function showMatch(show: Presenter, scale: number, match: {box?: number[]} | undefined): void {
+	const [x, y, w, h] = match?.box ?? [];
+	if (x !== undefined && y !== undefined && w !== undefined && h !== undefined) {
+		show.box({
+			x: x * scale, y: y * scale, w: w * scale, h: h * scale,
+		});
+	}
+}
+
+const asPoint = (c: [number, number]) => ({x: c[0], y: c[1]});
+
 /** One action, as a single tool call or a run_script step. Coordinates are screenshot pixels. */
-async function performAction(args: ActionArgs, space: ScreenSpace): Promise<CallToolResult> {
+async function performAction(args: ActionArgs, space: ScreenSpace, show: Presenter): Promise<CallToolResult> {
 	const {
 		action, coordinate, text, start_coordinate: startCoordinate, offset, duration, sequence,
 		app, window, role, index, button, gone, change, timeout,
@@ -292,7 +325,9 @@ async function performAction(args: ActionArgs, space: ScreenSpace): Promise<Call
 				throw new Error('text required for find');
 			}
 
-			return jsonResult(await find(text, role, {app, window}, space));
+			const found = await find(text, role, {app, window}, space);
+			showMatch(show, scale, found.matches[0]);
+			return jsonResult(found);
 		}
 
 		case 'click_text': {
@@ -302,13 +337,21 @@ async function performAction(args: ActionArgs, space: ScreenSpace): Promise<Call
 
 			return jsonResult(await clickText({
 				text, role, app, window, button, index,
-			}, space));
+			}, space, async ({x, y, rect, method}) => {
+				show.box(rect);
+				// AXPress doesn't use the pointer, so it stays put; the agent cursor still goes there
+				await (method === 'AXPress' ? show.glideAgentCursor({x, y}) : show.moveTo({x, y}));
+				await show.click({x, y}, button === 'double' ? 'left' : button, button === 'double' ? 2 : 1);
+			}));
 		}
 
-		case 'wait_for':
-			return jsonResult(await waitFor({
+		case 'wait_for': {
+			const waited = await waitFor({
 				text, role, app, window, gone, change, timeout: timeout ?? 10,
-			}, space));
+			}, space);
+			showMatch(show, scale, 'match' in waited ? waited.match : undefined);
+			return jsonResult(waited);
+		}
 
 		case 'pixel': {
 			if (!scaledCoordinate) {
@@ -325,8 +368,7 @@ async function performAction(args: ActionArgs, space: ScreenSpace): Promise<Call
 
 			// Validate the whole sequence before sending anything
 			const compiled = compileSequence(sequence, space);
-			const nativeMac = process.platform === 'darwin' && !process.env.COMPUTER_USE_MCP_NO_NATIVE_INPUT;
-			return jsonResult(nativeMac ? await playOnMac(compiled) : await playWithNut(compiled));
+			return jsonResult(await playShown(compiled, show));
 		}
 
 		case 'key': {
@@ -335,6 +377,7 @@ async function performAction(args: ActionArgs, space: ScreenSpace): Promise<Call
 			}
 
 			const keys = toKeys(text);
+			show.key(text);
 			await keyboard.pressKey(...keys);
 			await keyboard.releaseKey(...keys);
 
@@ -346,6 +389,7 @@ async function performAction(args: ActionArgs, space: ScreenSpace): Promise<Call
 				throw new Error('Text required for type');
 			}
 
+			show.type(text);
 			if (process.platform === 'linux' && hasXdotool()) {
 				xdotoolType(text);
 			} else {
@@ -383,15 +427,16 @@ async function performAction(args: ActionArgs, space: ScreenSpace): Promise<Call
 				throw new Error('Coordinate required for mouse_move');
 			}
 
-			await mouse.setPosition(new Point(scaledCoordinate[0], scaledCoordinate[1]));
+			await show.moveTo(asPoint(scaledCoordinate));
 			return jsonResult({ok: true});
 		}
 
 		case 'left_click': {
 			if (scaledCoordinate) {
-				await mouse.setPosition(new Point(scaledCoordinate[0], scaledCoordinate[1]));
+				await show.moveTo(asPoint(scaledCoordinate));
 			}
 
+			await show.click(scaledCoordinate && asPoint(scaledCoordinate));
 			await mouse.leftClick();
 			return jsonResult({ok: true});
 		}
@@ -405,14 +450,26 @@ async function performAction(args: ActionArgs, space: ScreenSpace): Promise<Call
 
 			const from = scaledStart ? {x: scaledStart[0], y: scaledStart[1]} : await mouse.getPosition();
 			const button = action.split('_')[0] as DragButton;
-			await drag(button, {x: from.x, y: from.y}, {x: scaledCoordinate[0], y: scaledCoordinate[1]});
+			const start = {x: from.x, y: from.y};
+			const to = asPoint(scaledCoordinate);
+			if (show.on || show.settings.realGlide) {
+				await show.moveTo(start);
+			}
+
+			await show.click(start, button);
+			show.drag(start, to, dragMs(start, to));
+			await drag(button, start, to);
 			return jsonResult({ok: true});
 		}
 
 		case 'left_mouse_down':
 		case 'left_mouse_up': {
 			if (scaledCoordinate) {
-				await mouse.setPosition(new Point(scaledCoordinate[0], scaledCoordinate[1]));
+				await show.moveTo(asPoint(scaledCoordinate));
+			}
+
+			if (action === 'left_mouse_down') {
+				await show.click(scaledCoordinate && asPoint(scaledCoordinate));
 			}
 
 			await (action === 'left_mouse_down' ? mouse.pressButton(Button.LEFT) : mouse.releaseButton(Button.LEFT));
@@ -438,6 +495,7 @@ async function performAction(args: ActionArgs, space: ScreenSpace): Promise<Call
 			}
 
 			const keys = toKeys(text);
+			show.key(text, ` held ${duration}s`);
 			await keyboard.pressKey(...keys);
 			try {
 				await new Promise((resolve) => {
@@ -463,27 +521,30 @@ async function performAction(args: ActionArgs, space: ScreenSpace): Promise<Call
 
 		case 'right_click': {
 			if (scaledCoordinate) {
-				await mouse.setPosition(new Point(scaledCoordinate[0], scaledCoordinate[1]));
+				await show.moveTo(asPoint(scaledCoordinate));
 			}
 
+			await show.click(scaledCoordinate && asPoint(scaledCoordinate), 'right');
 			await mouse.rightClick();
 			return jsonResult({ok: true});
 		}
 
 		case 'middle_click': {
 			if (scaledCoordinate) {
-				await mouse.setPosition(new Point(scaledCoordinate[0], scaledCoordinate[1]));
+				await show.moveTo(asPoint(scaledCoordinate));
 			}
 
+			await show.click(scaledCoordinate && asPoint(scaledCoordinate), 'middle');
 			await mouse.click(Button.MIDDLE);
 			return jsonResult({ok: true});
 		}
 
 		case 'double_click': {
 			if (scaledCoordinate) {
-				await mouse.setPosition(new Point(scaledCoordinate[0], scaledCoordinate[1]));
+				await show.moveTo(asPoint(scaledCoordinate));
 			}
 
+			await show.click(scaledCoordinate && asPoint(scaledCoordinate), 'left', 2);
 			await mouse.doubleClick(Button.LEFT);
 			return jsonResult({ok: true});
 		}
@@ -512,7 +573,10 @@ async function performAction(args: ActionArgs, space: ScreenSpace): Promise<Call
 			}
 
 			// Move to position first
-			await mouse.setPosition(new Point(scaledCoordinate[0], scaledCoordinate[1]));
+			await show.moveTo(asPoint(scaledCoordinate));
+			show.label(`scroll ${{
+				up: '↑', down: '↓', left: '←', right: '→',
+			}[direction.toLowerCase()] ?? direction} ${amount}`);
 
 			// Scroll in the specified direction
 			switch (direction.toLowerCase()) {
@@ -633,27 +697,44 @@ async function smallScreenshot(): Promise<{data: string; mimeType: string}> {
 	return {data: jpeg.toString('base64'), mimeType: 'image/jpeg'};
 }
 
+/** About how long pointer.ts's drag takes, so the overlay's cursor follows it. */
+function dragMs(from: {x: number; y: number}, to: {x: number; y: number}): number {
+	const steps = Math.min(60, Math.max(10, Math.round(Math.hypot(to.x - from.x, to.y - from.y) / 15)));
+	return 110 + (steps * 16) + 80;
+}
+
+/** Play a compiled sequence, with the overlay showing its moves, clicks and keys as they happen. */
+async function playShown(compiled: ReturnType<typeof compileSequence>, show: Presenter) {
+	const nativeMac = process.platform === 'darwin' && !process.env.COMPUTER_USE_MCP_NO_NATIVE_INPUT;
+	// osascript takes a moment to start before its first event
+	const cancel = await show.sequence(compiled, nativeMac ? 100 : 0);
+	try {
+		return await (nativeMac ? playOnMac(compiled) : playWithNut(compiled));
+	} finally {
+		cancel();
+	}
+}
+
 /** The real actions behind run_script. */
-function scriptDeps(space: ScreenSpace): ScriptDeps {
+function scriptDeps(space: ScreenSpace, show: Presenter): ScriptDeps {
 	return {
 		async act(step: ResolvedStep) {
 			if (step.action === 'key_down' || step.action === 'key_up') {
 				const keys = toKeys(step.text!);
+				show.key(step.text!, step.action === 'key_down' ? ' held' : ' released');
 				await (step.action === 'key_down' ? keyboard.pressKey(...keys) : keyboard.releaseKey(...keys));
 				return undefined;
 			}
 
 			if (step.action === 'sequence') {
-				const compiled = compileSequence({tracks: step.tracks!}, space);
-				const nativeMac = process.platform === 'darwin' && !process.env.COMPUTER_USE_MCP_NO_NATIVE_INPUT;
-				return nativeMac ? playOnMac(compiled) : playWithNut(compiled);
+				return playShown(compileSequence({tracks: step.tracks!}, space), show);
 			}
 
 			if (step.action === 'assert') {
 				throw new Error('assert is run by the script runner');
 			}
 
-			const result = await performAction(step as ActionArgs, space);
+			const result = await performAction(step as ActionArgs, space, show);
 			if (step.action === 'ui_tree') {
 				const [first] = result.content;
 				return first?.type === 'text' ? first.text : undefined;
@@ -679,6 +760,9 @@ function scriptDeps(space: ScreenSpace): ScriptDeps {
 			return uiTree({}, space);
 		},
 		screenshot: smallScreenshot,
+		onStep(i, total, step) {
+			show.caption(stepCaption(i, total, step));
+		},
 		now: () => performance.now(),
 	};
 }

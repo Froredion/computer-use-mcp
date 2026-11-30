@@ -23,6 +23,9 @@
 //   thumb {x, y, w, h, maxw}        grey thumbnail for change detection: {"w", "h", "gray": base64}
 //   pixel {x, y}                    {"hex": "#rrggbb"} in sRGB
 //
+// Any request may carry "exclude": pid, the overlay helper's process: screen captures (ocr, ocrfind,
+// thumb, pixel) then leave that process's windows out, so the overlay is never read as screen content.
+//
 // Errors carry a code: "no_accessibility", "no_screen_capture", "no_app", "no_window", "bad_request",
 // "capture_failed", "stale".
 
@@ -343,21 +346,61 @@ func rectArg(_ req: [String: Any]) throws -> CGRect {
 	return CGRect(x: x, y: y, width: w, height: h)
 }
 
+/// The overlay helper's process, when it is showing: captures leave its window out, so OCR, pixel
+/// reads and change detection see the screen as it would be without the overlay. Set per request.
+var excludePid: pid_t?
+var excludeCache: (pid: pid_t, filter: SCContentFilter, display: SCDisplay)?
+
+/// A filter for the main display without the overlay's windows, or nil if the overlay has none on screen.
+func overlayExcludingFilter(_ pid: pid_t) -> (SCContentFilter, SCDisplay)? {
+	if let cached = excludeCache, cached.pid == pid { return (cached.filter, cached.display) }
+	let done = DispatchSemaphore(value: 0)
+	var content: SCShareableContent?
+	SCShareableContent.getExcludingDesktopWindows(false, onScreenWindowsOnly: true) { c, _ in
+		content = c
+		done.signal()
+	}
+	guard done.wait(timeout: .now() + 3) == .success, let content,
+	      let display = content.displays.first(where: { $0.displayID == CGMainDisplayID() }) else { return nil }
+	let apps = content.applications.filter { $0.processID == pid }
+	guard !apps.isEmpty else { return nil }
+	let filter = SCContentFilter(display: display, excludingApplications: apps, exceptingWindows: [])
+	excludeCache = (pid, filter, display)
+	return (filter, display)
+}
+
 func capture(_ rect: CGRect) throws -> CGImage {
 	try requireScreenCapture()
 	let done = DispatchSemaphore(value: 0)
 	var image: CGImage?
 	var failure: Error?
-	SCScreenshotManager.captureImage(in: rect) { img, err in
-		image = img
-		failure = err
-		done.signal()
+	let onMain = CGDisplayBounds(CGMainDisplayID()).contains(rect)
+	if let pid = excludePid, onMain, let (filter, display) = overlayExcludingFilter(pid) {
+		let config = SCStreamConfiguration()
+		let scale = CGFloat(filter.pointPixelScale)
+		config.sourceRect = rect.offsetBy(dx: -display.frame.minX, dy: -display.frame.minY)
+		config.width = max(1, Int((rect.width * scale).rounded()))
+		config.height = max(1, Int((rect.height * scale).rounded()))
+		config.showsCursor = false
+		SCScreenshotManager.captureImage(contentFilter: filter, configuration: config) { img, err in
+			image = img
+			failure = err
+			done.signal()
+		}
+	} else {
+		SCScreenshotManager.captureImage(in: rect) { img, err in
+			image = img
+			failure = err
+			done.signal()
+		}
 	}
 	if done.wait(timeout: .now() + 5) == .timedOut {
 		throw HelperError(code: "capture_failed", message: "Screen capture timed out (a system permission dialog may be waiting)")
 	}
 
 	guard let image else {
+		// The overlay may have restarted with a new window: look it up again next time
+		excludeCache = nil
 		let message = failure.map { "\($0.localizedDescription)" } ?? "no image"
 		let denied = (failure as NSError?)?.code == SCStreamError.userDeclined.rawValue
 		throw HelperError(code: denied ? "no_screen_capture" : "capture_failed", message: "Screen capture failed: \(message)")
@@ -445,6 +488,7 @@ func ocr(_ req: [String: Any], query: String?) throws -> [String: Any] {
 // MARK: - Main loop
 
 func handle(_ req: [String: Any]) throws -> [String: Any] {
+	excludePid = (req["exclude"] as? Int).map { pid_t($0) }
 	switch req["cmd"] as? String ?? "" {
 	case "preflight":
 		return ["accessibility": AXIsProcessTrusted(), "screen_capture": CGPreflightScreenCaptureAccess()]
