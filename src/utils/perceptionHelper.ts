@@ -4,12 +4,18 @@ import {fileURLToPath} from 'node:url';
 import {overlay} from './overlay.js';
 
 /*
- * Client for dist/bin/perception-helper (helper/perception-helper.swift), a long-lived process that
- * answers JSON-line requests over stdin/stdout. Spawning it per call would add ~30-50 ms and lose
- * its warm Vision model and cached AX elements, so one process is kept and restarted if it dies.
+ * Client for dist/bin/perception-helper, a long-lived process that answers JSON-line requests over
+ * stdin/stdout: helper/perception-helper.swift on macOS (Accessibility, Vision OCR) and
+ * helper/perception-helper-win.cs on Windows (UI Automation, Windows.Media.Ocr), speaking the same
+ * protocol. Spawning it per call would add ~30-50 ms and lose its warm OCR engine and cached
+ * elements, so one process is kept and restarted if it dies.
  */
 
-const helperPath = fileURLToPath(new URL('../bin/perception-helper', import.meta.url));
+const isWindows = process.platform === 'win32';
+const helperPath = fileURLToPath(new URL(isWindows ? '../bin/perception-helper.exe' : '../bin/perception-helper', import.meta.url));
+
+/** What pressing an element without the mouse is called here, for results and errors. */
+export const pressMethod = isWindows ? 'UIA Invoke' : 'AXPress';
 
 type Pending = {resolve: (v: Record<string, unknown>) => void; reject: (e: Error) => void; timer: NodeJS.Timeout};
 
@@ -25,12 +31,14 @@ export class HelperError extends Error {
 
 /** Throws unless the perception actions can run on this platform. */
 export function assertPerceptionSupported(): void {
-	if (process.platform !== 'darwin') {
-		throw new Error(`ui_tree, find, click_text, wait_for and pixel are not supported on this platform (${process.platform}); they need macOS. Use get_screenshot instead.`);
+	if (process.platform !== 'darwin' && !isWindows) {
+		throw new Error(`ui_tree, find, click_text, wait_for and pixel are not supported on this platform (${process.platform}); they need macOS or Windows. Use get_screenshot instead.`);
 	}
 
 	if (!existsSync(helperPath)) {
-		throw new Error(`The perception helper isn't built (${helperPath} is missing). Install Xcode Command Line Tools (xcode-select --install) and run npm run build.`);
+		throw new Error(isWindows
+			? `The perception helper isn't built (${helperPath} is missing). Run npm run build; it compiles the helper with the C# compiler that comes with Windows (.NET Framework 4.x).`
+			: `The perception helper isn't built (${helperPath} is missing). Install Xcode Command Line Tools (xcode-select --install) and run npm run build.`);
 	}
 }
 
@@ -46,6 +54,10 @@ export function permissionAppName(): string {
 	}
 
 	responsibleApp = 'node';
+	if (process.platform !== 'darwin') {
+		return responsibleApp;
+	}
+
 	try {
 		let {pid} = process;
 		for (let hops = 0; hops < 30 && pid > 1; hops++) {
@@ -79,7 +91,7 @@ function failAll(error: Error): void {
 }
 
 function start(): ChildProcessWithoutNullStreams {
-	const child = spawn(helperPath, [], {stdio: ['pipe', 'pipe', 'pipe']});
+	const child = spawn(helperPath, [], {stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true});
 	let buffer = '';
 	child.stdout.setEncoding('utf8');
 	child.stdout.on('data', (chunk: string) => {
@@ -137,6 +149,10 @@ export function explain(error: unknown): Error {
 		const app = permissionAppName();
 		if (error.code === 'no_accessibility') {
 			return new Error(`Accessibility permission is missing. Allow "${app}" in System Settings > Privacy & Security > Accessibility, then restart it.`);
+		}
+
+		if (error.code === 'no_desktop') {
+			return new Error(`${error.message}.`);
 		}
 
 		if (error.code === 'no_screen_capture') {

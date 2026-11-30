@@ -22,7 +22,7 @@ import {
 } from '../utils/sequence.js';
 import {playOnMac} from '../utils/sequenceMac.js';
 import {
-	clickText, find, findText, pixel, uiTree, waitFor, type ClickButton,
+	clickText, find, findText, focusApp, pixel, uiTree, waitFor, type ClickButton,
 } from '../utils/perceptionActions.js';
 import {
 	runScript, scriptSchema, validateScript, type ResolvedStep, type ScriptDeps, type ScriptResult,
@@ -116,10 +116,11 @@ const ActionEnum = z.enum([
 	'click_text',
 	'wait_for',
 	'pixel',
+	'focus_app',
 	'run_script',
 ]);
 
-const perceptionActions = new Set(['ui_tree', 'find', 'click_text', 'wait_for', 'pixel']);
+const perceptionActions = new Set(['ui_tree', 'find', 'click_text', 'wait_for', 'pixel', 'focus_app']);
 
 const actionDescription = `The action to perform. The available actions are:
 * key: Press a key or key-combination on the keyboard.
@@ -141,11 +142,12 @@ const actionDescription = `The action to perform. The available actions are:
 * scroll: Scroll the screen in a specified direction. Requires coordinate (moves there first) and text parameter with direction: "up", "down", "left", or "right". Optionally append ":N" to scroll N pixels (default 300), e.g. "down:500".
 * get_screenshot: Take a screenshot of the screen.
 * run_sequence: Play a timed choreography of inputs in one call, with millisecond timing and no screenshots in between (see sequence).
-* ui_tree (macOS): Text outline of the frontmost window (or app) from the Accessibility API: role, label, value, state, and each element's centre and size in screenshot pixels. A few KB; no image.
-* find (macOS): Locate text (plus optional role, app, window). Searches the Accessibility tree, then on-screen text via OCR (also when the tree has only partial matches, e.g. an open context menu, which isn't in the tree). Returns matches (best first) with source "ax"/"ocr", centre, box, confidence; an empty list if nothing matches.
-* click_text (macOS): find, then click the best match's centre with the mouse (button, index optional; offset [dx, dy] clicks beside it instead, e.g. [0, -8] for a toolbar icon above a caption that isn't clickable itself). If something covers it, a button/link/checkbox is pressed through Accessibility instead. Errors listing the candidates if several match equally and no index is given.
-* wait_for (macOS): Poll locally until text appears (or with gone: true, disappears), or until change: {region?} sees the pixels change, up to timeout seconds. Returns how long it took; errors on timeout.
-* pixel (macOS): Colour at coordinate as "#rrggbb".
+* ui_tree (macOS, Windows): Text outline of the frontmost window (or app) from the Accessibility API (UI Automation on Windows): role, label, value, state, and each element's centre and size in screenshot pixels. A few KB; no image.
+* find (macOS, Windows): Locate text (plus optional role, app, window). Searches the Accessibility tree, then on-screen text via OCR (also when the tree has only partial matches, e.g. an open context menu, which isn't in the tree). Returns matches (best first) with source "ax"/"ocr", centre, box, confidence; an empty list if nothing matches.
+* click_text (macOS, Windows): find, then click the best match's centre with the mouse (button, index optional; offset [dx, dy] clicks beside it instead, e.g. [0, -8] for a toolbar icon above a caption that isn't clickable itself). If something covers it, a button/link/checkbox is pressed through Accessibility (UI Automation on Windows) instead. Errors listing the candidates if several match equally and no index is given.
+* wait_for (macOS, Windows): Poll locally until text appears (or with gone: true, disappears), or until change: {region?} sees the pixels change, up to timeout seconds. Returns how long it took; errors on timeout.
+* pixel (macOS, Windows): Colour at coordinate as "#rrggbb".
+* focus_app (macOS, Windows): Bring app (and its window whose title contains window, if given) to the front with keyboard focus, so following keys and clicks go there. Errors if it can't. Do this before typing into an app that may not be in front.
 * run_script: Run a whole multi-step job (input and checks) in this one call, locally, with no round trip to you between steps (see script).`;
 
 const sequenceDescription = `For run_sequence. Use it when input must be timed or simultaneous, which separate tool calls are too slow for: walking while turning a game camera, holding keys for exact times, key combos held during a drag, timed drags.
@@ -180,7 +182,7 @@ Using the crosshair:
 * After clicking, check where the crosshair appears vs your target. If it missed, adjust coordinates proportionally to the distance - start with large adjustments and refine. Avoid small incremental changes when the crosshair is far from the target (distances are often further than you expect).
 * Consider display dimensions when estimating positions. E.g. if it's 90% to the bottom of the screen, the coordinates should reflect this.
 
-Finding and checking without screenshots (macOS):
+Finding and checking without screenshots (macOS, Windows):
 * Prefer ui_tree, find, click_text, wait_for and pixel over get_screenshot for locating and checking things: they answer in milliseconds as text, in the same screenshot coordinates. Take a screenshot when you need to see layout or images, or when they find nothing.
 * Example: {"action": "click_text", "text": "Export", "role": "button"}, then {"action": "wait_for", "text": "Export complete", "timeout": 30}.
 
@@ -217,7 +219,7 @@ export function registerComputer(server: McpServer): void {
 				sequence: sequenceSchema.optional().describe(sequenceDescription),
 				script: scriptSchema.optional().describe(scriptDescription),
 				on_fail_screenshot: z.boolean().optional().describe('For run_script: if it fails, also return a small screenshot'),
-				app: z.string().optional().describe('For ui_tree, find, click_text, wait_for: app name (e.g. "Google Chrome", "Finder") to look in instead of the frontmost app'),
+				app: z.string().optional().describe('For ui_tree, find, click_text, wait_for, focus_app: app name (e.g. "Google Chrome", "Finder", "Roblox Studio") to look in instead of the frontmost app'),
 				window: z.string().optional().describe('For ui_tree, find, click_text, wait_for: read the window whose title contains this, instead of the focused one'),
 				role: z.string().optional().describe('For find, click_text, wait_for: only match elements of this Accessibility role, e.g. "button", "link", "textfield", "checkbox", "menuitem" (Accessibility only, so no OCR fallback)'),
 				index: z.number().int().min(0).optional().describe('For click_text: which of find\'s matches to click (0 = first), when several match'),
@@ -361,8 +363,8 @@ async function performAction(args: ActionArgs, space: ScreenSpace, show: Present
 				text, role, app, window, button, index, offset: offset && [offset[0] * scale, offset[1] * scale],
 			}, space, async ({x, y, rect, method}) => {
 				show.box(rect);
-				// AXPress doesn't use the pointer, so it stays put; the agent cursor still goes there
-				await (method === 'AXPress' ? show.glideAgentCursor({x, y}) : show.moveTo({x, y}));
+				// AXPress / UIA Invoke doesn't use the pointer, so it stays put; the agent cursor still goes there
+				await (method !== 'mouse' ? show.glideAgentCursor({x, y}) : show.moveTo({x, y}));
 				await show.click({x, y}, button === 'double' ? 'left' : button, button === 'double' ? 2 : 1);
 			}));
 		}
@@ -374,6 +376,9 @@ async function performAction(args: ActionArgs, space: ScreenSpace, show: Present
 			showMatch(show, scale, 'match' in waited ? waited.match : undefined);
 			return jsonResult(waited);
 		}
+
+		case 'focus_app':
+			return jsonResult(await focusApp({app, window}, space));
 
 		case 'pixel': {
 			if (!scaledCoordinate) {

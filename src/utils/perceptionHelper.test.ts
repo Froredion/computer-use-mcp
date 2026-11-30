@@ -50,3 +50,40 @@ describe.skipIf(process.platform !== 'darwin' || !existsSync(helperBin))('app na
 		expect(matchApp('Nope')).toBe(-1);
 	});
 });
+
+// The Windows helper (helper/perception-helper-win.cs) matches [name, process, executable, title]:
+// the exe's file description, its process name, the exe and the window title. Needs `npm run build` on Windows.
+const winHelperBin = fileURLToPath(new URL('../../dist/bin/perception-helper.exe', import.meta.url));
+const winApps = [
+	['Google Chrome', 'chrome', 'chrome.exe', 'Inbox - Google Chrome'],
+	['Roblox Studio', 'RobloxStudio', 'RobloxStudio.exe', 'Place1 - Roblox Studio'],
+	['Windows Explorer', 'explorer', 'explorer.exe', 'Downloads'],
+	['Calculator', 'CalculatorApp', 'CalculatorApp.exe', 'Calculator'],
+	['Microsoft Edge', 'msedge', 'msedge.exe', 'New tab - Microsoft Edge'],
+];
+const matchWinApp = (text: string): number => {
+	const out = execFileSync(winHelperBin, {
+		input: `${JSON.stringify({
+			id: 1, cmd: 'matchapp', text, apps: winApps,
+		})}\n`, encoding: 'utf8',
+	});
+	return (JSON.parse(out.trim().split('\n')[0]!) as {result: {index: number}}).result.index;
+};
+
+describe.skipIf(process.platform !== 'win32' || !existsSync(winHelperBin))('app name matching (Windows)', () => {
+	it('accepts the description, the process name or the exe', () => {
+		expect(matchWinApp('Google Chrome')).toBe(0);
+		expect(matchWinApp('chrome')).toBe(0);
+		expect(matchWinApp('chrome.exe')).toBe(0);
+		expect(matchWinApp('RobloxStudio')).toBe(1);
+		expect(matchWinApp('roblox studio')).toBe(1);
+	});
+
+	it('takes a prefix, a word of the name, or a window title', () => {
+		expect(matchWinApp('Roblox')).toBe(1);
+		expect(matchWinApp('Edge')).toBe(4);
+		expect(matchWinApp('Explorer')).toBe(2);
+		expect(matchWinApp('Calculator')).toBe(3);
+		expect(matchWinApp('Nope')).toBe(-1);
+	});
+});

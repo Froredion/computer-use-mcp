@@ -248,6 +248,8 @@ export function describeStep(step: NarratedStep, sequenceMs?: number): string {
 			return `Waiting for ${target(text, step.role)} to ${step.gone ? 'go away' : 'appear'}`;
 		case 'pixel':
 			return `Checking the colour at ${where(step.coordinate)}`;
+		case 'focus_app':
+			return `Switching to ${step.app ?? 'the app'}`;
 		case 'assert':
 			if (step.pixel) {
 				return `Checking that the colour at ${where(step.pixel.coordinate)} is ${step.pixel.color?.startsWith('$') ? `the one saved as ${step.pixel.color}` : step.pixel.color}`;

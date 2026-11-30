@@ -14,6 +14,8 @@
 //                                    en, foc?, x, y, w, h}], "truncated": Bool}
 //                                   Walks the focused window of `app` (or of the frontmost app), or
 //                                   the first whose title contains `window`.
+//   activate {app, window?}         bring the app to the front, that window raised ->
+//                                   {"app", "title", "front": Bool, "window"?: {x, y, w, h}}
 //   press {walk, i}                 AXPress the node `i` of tree `walk` -> {"pressed": Bool, "err"?: Int}
 //   hittest {walk, i, x, y}         {"ok": Bool, "hit"?: "role \"label\" (App)"}: whether a click at
 //                                   (x, y) lands on node `i` (or inside it), else what covers it
@@ -297,6 +299,35 @@ func tree(_ req: [String: Any]) throws -> [String: Any] {
 	return result
 }
 
+/// Bring an app to the front, with the window whose title contains `window` (else its focused one) raised.
+func activate(_ req: [String: Any]) throws -> [String: Any] {
+	try requireAccessibility()
+	let (running, pid) = try findApp(req["app"] as? String)
+	let app = AXUIElementCreateApplication(pid)
+	AXUIElementSetMessagingTimeout(app, 1.0)
+	let appName = running?.localizedName ?? "pid \(pid)"
+	let window = try pickWindow(app, appName: appName, title: req["window"] as? String)
+	if axBool(copyAttribute(window, kAXMinimizedAttribute)) == true {
+		AXUIElementSetAttributeValue(window, kAXMinimizedAttribute as CFString, kCFBooleanFalse)
+	}
+
+	AXUIElementPerformAction(window, kAXRaiseAction as CFString)
+	AXUIElementSetAttributeValue(window, kAXMainAttribute as CFString, kCFBooleanTrue)
+	running?.activate(options: [])
+	var front = false
+	for _ in 0..<25 where !front {
+		Thread.sleep(forTimeInterval: 0.02)
+		front = NSWorkspace.shared.frontmostApplication?.processIdentifier == pid
+	}
+
+	var result: [String: Any] = ["app": appName, "title": axString(copyAttribute(window, kAXTitleAttribute)) ?? "", "front": front]
+	if let p = axPoint(copyAttribute(window, kAXPositionAttribute)), let s = axSize(copyAttribute(window, kAXSizeAttribute)) {
+		result["window"] = ["x": Double(p.x), "y": Double(p.y), "w": Double(s.width), "h": Double(s.height)]
+	}
+
+	return result
+}
+
 func press(_ req: [String: Any]) throws -> [String: Any] {
 	guard let walk = req["walk"] as? Int, let i = req["i"] as? Int else {
 		throw HelperError(code: "bad_request", message: "press needs walk and i")
@@ -511,6 +542,7 @@ func handle(_ req: [String: Any]) throws -> [String: Any] {
 	case "preflight":
 		return ["accessibility": AXIsProcessTrusted(), "screen_capture": CGPreflightScreenCaptureAccess()]
 	case "tree": return try tree(req)
+	case "activate": return try activate(req)
 	case "press": return try press(req)
 	case "hittest": return try hittest(req)
 	case "ocr": return try ocr(req, query: nil)
