@@ -88,6 +88,7 @@ export const scriptStepSchema = z.object({
 	timeout: z.number().positive().max(120).optional().describe(`Seconds. For wait_for, how long to wait (default ${defaultWaitForSeconds}); for other steps, a cap on the step`),
 	save_as: z.string().regex(/^[A-Za-z_]\w*$/).optional().describe('On find, click_text, wait_for, get_cursor_position: keep the (best) match\'s centre as "$name". On pixel: keep the colour'),
 	optional: z.boolean().optional().describe('If this step fails, note it and carry on'),
+	note: z.string().max(200).optional().describe('With the overlay on: a short plain-language sentence saying what this step does and why, shown as its caption ("Clicking \'Learn more\' to reach the page it links to"). Without one, a sentence is generated from the step'),
 }).strict();
 
 export const scriptSchema = z.array(scriptStepSchema).min(1).max(maxScriptSteps);
@@ -267,8 +268,14 @@ export type ScriptDeps = {
 	/** ui_tree of the frontmost window, for the failure report. */
 	failureTree(): Promise<string>;
 	screenshot?(): Promise<{data: string; mimeType: string}>;
+	/** Told before the start hold (for the overlay's goal banner). Must not throw. */
+	onStart?(total: number): void;
 	/** Told as each step starts (for the overlay's step caption). Must not throw. */
 	onStep?(i: number, total: number, step: ScriptStep): void;
+	/** Told once the script has finished, before the end hold (for the overlay's outcome). Must not throw. */
+	onEnd?(result: ScriptResult): void;
+	/** Pause for the demo pace; defaults to a timer. */
+	sleep?(ms: number): Promise<void>;
 	now(): number;
 };
 
@@ -284,6 +291,8 @@ export type ScriptResult = {
 	failed_action?: ScriptAction;
 	error?: string;
 	steps_done?: number;
+	/** Time spent in demo-pace pauses (pace_ms, hold_ms), included in elapsed_ms. */
+	paused_ms?: number;
 	/** ui_tree text from steps, keyed by step index; returned outside the JSON. */
 	trees: {i: number; text: string}[];
 	fail_tree?: string;
@@ -384,11 +393,36 @@ async function withTimeout<T>(p: Promise<T>, ms: number, deadline: () => Deadlin
 export async function runScript(
 	script: ValidatedScript,
 	deps: ScriptDeps,
-	opts: {onFailScreenshot?: boolean | undefined; maxMs?: number} = {},
+	opts: {
+		onFailScreenshot?: boolean | undefined;
+		maxMs?: number;
+		/** Pause after each step that didn't stop the script (demo pace), so its caption can be read. */
+		paceMs?: number | undefined;
+		/** Pause before the first step and after the outcome is shown. */
+		holdMs?: number | undefined;
+	} = {},
 ): Promise<ScriptResult> {
 	const maxMs = opts.maxMs ?? maxScriptMs;
 	const t0 = deps.now();
 	const elapsed = () => Math.round(deps.now() - t0);
+	// Demo pauses are not the script's time: they count toward no step's or the script's limit
+	let pausedMs = 0;
+	const sleep = deps.sleep ?? (async (ms: number) => new Promise<void>((resolve) => {
+		setTimeout(resolve, ms);
+	}));
+	const pause = async (ms: number | undefined) => {
+		if (!ms || ms <= 0) {
+			return;
+		}
+
+		const p0 = deps.now();
+		await sleep(ms);
+		pausedMs += deps.now() - p0;
+	};
+
+	const total = script.steps.length;
+	deps.onStart?.(total);
+	await pause(opts.holdMs);
 	const saved = new Map<string, Saved>();
 	const heldKeys: string[] = [];
 	let leftHeld = false;
@@ -492,13 +526,13 @@ export async function runScript(
 
 	for (const [i, step] of script.steps.entries()) {
 		const s0 = deps.now();
-		const remainingMs = maxMs - (s0 - t0);
+		const remainingMs = maxMs - (s0 - t0 - pausedMs);
 		try {
 			if (remainingMs <= 0) {
 				throw new Deadline(`the script reached its ${maxMs / 1000} s limit before step ${i}`, true);
 			}
 
-			deps.onStep?.(i, script.steps.length, step);
+			deps.onStep?.(i, total, step);
 			// eslint-disable-next-line no-await-in-loop
 			const raw = await runStep(step, i, remainingMs);
 			if (step.save_as) {
@@ -524,16 +558,18 @@ export async function runScript(
 			records.push(record);
 		} catch (error) {
 			const {message} = error as Error;
-			if (step.optional && !(error instanceof Deadline && error.script)) {
-				records.push({
-					i, action: step.action, ms: Math.round(deps.now() - s0), skipped: message,
-				});
-				continue;
+			if (!step.optional || (error instanceof Deadline && error.script)) {
+				failure = {i, action: step.action, error: message};
+				break;
 			}
 
-			failure = {i, action: step.action, error: message};
-			break;
+			records.push({
+				i, action: step.action, ms: Math.round(deps.now() - s0), skipped: message,
+			});
 		}
+
+		// eslint-disable-next-line no-await-in-loop
+		await pause(opts.paceMs);
 	}
 
 	// Release what the script left held, in reverse order; a failing release doesn't stop the rest
@@ -552,8 +588,19 @@ export async function runScript(
 	const base = {
 		elapsed_ms: elapsed(), steps: records, trees, ...(released.length ? {released} : {}),
 	};
+	const finish = async (result: ScriptResult) => {
+		deps.onEnd?.(result);
+		await pause(opts.holdMs);
+		result.elapsed_ms = elapsed();
+		if (pausedMs > 0) {
+			result.paused_ms = Math.round(pausedMs);
+		}
+
+		return result;
+	};
+
 	if (!failure) {
-		return {ok: true, ...base};
+		return finish({ok: true, ...base});
 	}
 
 	const result: ScriptResult = {
@@ -570,6 +617,5 @@ export async function runScript(
 		result.fail_screenshot = await deps.screenshot().catch(() => undefined);
 	}
 
-	result.elapsed_ms = elapsed();
-	return result;
+	return finish(result);
 }

@@ -357,3 +357,75 @@ describe('runScript onStep', () => {
 		expect(seen).toEqual(['0/3 key', '1/3 type', '2/3 wait']);
 	});
 });
+
+describe('runScript demo pace', () => {
+	/** Fake clock: sleep advances it, so pauses are measured without waiting. */
+	function paced(outputs: Record<string, unknown> = {}) {
+		const f = fake(outputs);
+		let clock = 0;
+		const events: string[] = [];
+		f.deps.now = () => clock;
+		f.deps.sleep = async (ms) => {
+			events.push(`sleep ${ms}`);
+			clock += ms;
+		};
+
+		f.deps.onStart = (total) => events.push(`start ${total}`);
+		f.deps.onStep = (i) => events.push(`step ${i}`);
+		f.deps.onEnd = (r) => events.push(`end ${r.ok ? 'ok' : `failed ${r.failed_step}`}`);
+		return {
+			...f, events, advance(ms: number) {
+				clock += ms;
+			},
+		};
+	}
+
+	const three = () => v([{action: 'key', text: 'cmd+l'}, {action: 'type', text: 'x'}, {action: 'key', text: 'return'}]);
+
+	it('holds at the start and end and pauses after each step', async () => {
+		const {deps, events} = paced();
+		const r = await runScript(three(), deps, {paceMs: 900, holdMs: 1200});
+		expect(r.ok).toBe(true);
+		expect(events).toEqual(['start 3', 'sleep 1200', 'step 0', 'sleep 900', 'step 1', 'sleep 900', 'step 2', 'sleep 900', 'end ok', 'sleep 1200']);
+		expect(r.paused_ms).toBe(5100);
+		expect(r.elapsed_ms).toBe(5100);
+		expect(r.steps.every((s) => s.ms === 0)).toBe(true);
+	});
+
+	it('does not pause at all when pace and hold are off', async () => {
+		const {deps, events} = paced();
+		const r = await runScript(three(), deps);
+		expect(events.filter((e) => e.startsWith('sleep'))).toEqual([]);
+		expect(r.paused_ms).toBeUndefined();
+	});
+
+	it('shows the outcome before the end hold on failure too, after the failure report', async () => {
+		const {deps, events} = paced({
+			type() {
+				throw new Error('boom');
+			},
+		});
+		const r = await runScript(three(), deps, {paceMs: 500, holdMs: 1000});
+		expect(r.ok).toBe(false);
+		expect(r.fail_tree).toBeDefined();
+		expect(events).toEqual(['start 3', 'sleep 1000', 'step 0', 'sleep 500', 'step 1', 'end failed 1', 'sleep 1000']);
+	});
+
+	it('leaves pauses out of the script limit and wait_for timeouts', async () => {
+		const {deps, calls, advance} = paced({
+			key() {
+				advance(1000);
+			},
+		});
+		// 3 steps of 1 s each under a 3.5 s limit pass, with 3 × 5 s pauses and 2 × 5 s holds around them
+		const r = await runScript(three(), deps, {paceMs: 5000, holdMs: 5000, maxMs: 3500});
+		expect(r.ok).toBe(true);
+		expect(r.paused_ms).toBe(25_000);
+
+		const w = paced();
+		await runScript(v([{action: 'key', text: 'a'}, {action: 'wait_for', text: 'Done', timeout: 10}]), w.deps, {paceMs: 5000, holdMs: 5000});
+		const waited = w.calls.find((c) => c.action === 'wait_for')!;
+		expect(waited.timeoutMs).toBe(10_000);
+		expect(calls.length).toBe(3);
+	});
+});

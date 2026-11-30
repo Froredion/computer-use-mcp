@@ -7,7 +7,8 @@ import type {CompiledSequence} from './sequence.js';
 
 /*
  * The on-screen overlay (macOS): an agent cursor that glides to each target before the action
- * fires, a ripple at each click, a HUD of keys and typed text, and a caption naming the script step.
+ * fires, a ripple at each click, a HUD of keys and typed text, a banner with the run's goal, and a
+ * plain-language caption for each step (narration.ts) with the run's progress and outcome.
  * It is for people watching the agent live or in a recording; the agent never sees it (perception
  * captures leave it out).
  *
@@ -141,47 +142,6 @@ export function typingMs(text: string): number {
 	return Math.min(5000, text.length * 12);
 }
 
-const quote = (s: string, max = 40) => JSON.stringify(s.length > max ? `${s.slice(0, max - 1)}…` : s);
-
-/** A short description of an action for the caption: `click_text "Learn more"`, `key ⌘L`, `left_click (640, 300)`. */
-export function actionLabel(step: {action: string; text?: string | undefined; coordinate?: unknown; duration?: number | undefined; gone?: boolean | undefined; change?: unknown}): string {
-	const {action, text} = step;
-	if (['key', 'key_down', 'key_up', 'hold_key'].includes(action) && text) {
-		return `${action} ${keyLabel(text)}${action === 'hold_key' && step.duration ? ` ${step.duration}s` : ''}`;
-	}
-
-	if (action === 'type' && text) {
-		return `type ${quote(typedLabel(text))}`;
-	}
-
-	if (action === 'wait_for' && !text && step.change) {
-		return 'wait_for change';
-	}
-
-	if (action === 'wait' && step.duration) {
-		return `wait ${step.duration}s`;
-	}
-
-	if (text) {
-		return `${action} ${quote(text)}${step.gone ? ' gone' : ''}`;
-	}
-
-	if (Array.isArray(step.coordinate)) {
-		return `${action} (${step.coordinate.join(', ')})`;
-	}
-
-	if (typeof step.coordinate === 'string') {
-		return `${action} ${step.coordinate}`;
-	}
-
-	return action;
-}
-
-/** The caption while a script runs: "3/7 click_text \"Learn more\"" (1-based). */
-export function stepCaption(i: number, total: number, step: Parameters<typeof actionLabel>[0]): string {
-	return `${i + 1}/${total} ${actionLabel(step)}`;
-}
-
 export type OverlayEvent =
 	| {cmd: 'move'; x: number; y: number; ms: number}
 	| {cmd: 'path'; points: [number, number][]; ms: number}
@@ -189,7 +149,10 @@ export type OverlayEvent =
 	| {cmd: 'box'; x: number; y: number; w: number; h: number}
 	| {cmd: 'key'; text: string}
 	| {cmd: 'type'; text: string; ms: number}
-	| {cmd: 'caption'; text: string; ttl?: number}
+	/** The narration: a sentence, with "Step 4 of 5" and a progress bar when step/total are given; tone colours the outcome. */
+	| {cmd: 'caption'; text: string; ttl?: number; step?: number; total?: number; tone?: 'done' | 'failed'}
+	/** The goal banner at the top, for the whole run; "" hides it. */
+	| {cmd: 'goal'; text: string; ttl?: number}
 	| {cmd: 'hide'};
 
 /**

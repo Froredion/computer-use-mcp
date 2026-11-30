@@ -16,13 +16,30 @@
 //   box {x, y, w, h}                briefly outline a found element
 //   key {text}                      key HUD: show a key or combo ("⌘L")
 //   type {text, ms}                 key HUD: show typed text, revealed over ms
-//   caption {text, ttl?}            step caption, above the key HUD; "" hides it; ttl seconds then fades
+//   caption {text, ttl?, step?, total?, tone?}
+//                                   the narration: a plain-language sentence in a large pill, with
+//                                   "Step 4 of 5" and a progress bar when step/total are given; tone
+//                                   "done" or "failed" colours an outcome; "" hides it; ttl seconds then fades
+//   goal {text, ttl?}               the goal banner at the top; "" hides it
 //   hide                            fade everything out
+//
+// The banner, narration and key HUD are laid out over the frontmost app's window (the banner just
+// above it and the narration just below it when there is room, else inside its top and bottom
+// edges), so a recording of that window has them in frame; with no such window, over the screen.
 
 import AppKit
 import QuartzCore
 
 let accent = NSColor(calibratedRed: 1.0, green: 0.27, blue: 0.55, alpha: 1)  // hot pink: unlike any system pointer
+let doneColour = NSColor(calibratedRed: 0.2, green: 0.82, blue: 0.4, alpha: 1)
+let failedColour = NSColor(calibratedRed: 1.0, green: 0.36, blue: 0.3, alpha: 1)
+let panelColour = NSColor(calibratedWhite: 0.06, alpha: 0.9)
+
+/// Sizes of the text elements, in points (a 1280-wide recording of a ~1300-point window keeps them about this size)
+let captionFontSize: CGFloat = 34
+let stepFontSize: CGFloat = 19
+let goalFontSize: CGFloat = 26
+let hudFontSize: CGFloat = 21
 
 func num(_ v: Any?) -> CGFloat? {
 	if let d = v as? Double { return CGFloat(d) }
@@ -41,6 +58,14 @@ final class Overlay {
 	let hudBack = CALayer()
 	let caption = CATextLayer()
 	let captionBack = CALayer()
+	let stepLabel = CATextLayer()
+	let progressTrack = CALayer()
+	let progressFill = CALayer()
+	let goal = CATextLayer()
+	let goalBack = CALayer()
+	/// Where the caption pill's top edge is, for the key HUD to sit above it
+	var captionTop: CGFloat?
+	var goalTimer: Timer?
 	let size: CGSize
 	var cursorAt: CGPoint?
 	var hudText = ""
@@ -100,20 +125,53 @@ final class Overlay {
 		cursor.contentsScale = scale
 		cursor.zPosition = 10
 
-		for (back, text, fontSize) in [(hudBack, hud, CGFloat(30)), (captionBack, caption, CGFloat(20))] {
-			back.backgroundColor = NSColor(calibratedWhite: 0.08, alpha: 0.82).cgColor
-			back.cornerRadius = 12
-			back.borderColor = accent.withAlphaComponent(0.9).cgColor
-			back.borderWidth = 2
+		// The key HUD: secondary, small and monospaced
+		hudBack.backgroundColor = NSColor(calibratedWhite: 0.08, alpha: 0.72).cgColor
+		hudBack.cornerRadius = 10
+		hudBack.borderColor = NSColor(calibratedWhite: 1, alpha: 0.35).cgColor
+		hudBack.borderWidth = 1
+		style(hud, font: NSFont.monospacedSystemFont(ofSize: hudFontSize, weight: .medium), in: hudBack)
+		hud.truncationMode = .start
+		hud.foregroundColor = NSColor(calibratedWhite: 0.92, alpha: 1).cgColor
+
+		// The narration: large, high contrast, with the step count and a progress bar
+		captionBack.backgroundColor = panelColour.cgColor
+		captionBack.cornerRadius = 18
+		captionBack.borderColor = accent.cgColor
+		captionBack.borderWidth = 3
+		captionBack.shadowColor = NSColor.black.cgColor
+		captionBack.shadowOpacity = 0.5
+		captionBack.shadowRadius = 12
+		captionBack.shadowOffset = .zero
+		style(caption, font: NSFont.systemFont(ofSize: captionFontSize, weight: .semibold), in: captionBack)
+		caption.isWrapped = true
+		caption.truncationMode = .end
+		style(stepLabel, font: NSFont.systemFont(ofSize: stepFontSize, weight: .bold), in: captionBack)
+		stepLabel.foregroundColor = accent.cgColor
+		progressTrack.backgroundColor = NSColor(calibratedWhite: 1, alpha: 0.18).cgColor
+		progressTrack.cornerRadius = 3
+		progressFill.backgroundColor = accent.cgColor
+		progressFill.cornerRadius = 3
+		progressFill.anchorPoint = .zero
+		progressTrack.addSublayer(progressFill)
+		captionBack.addSublayer(progressTrack)
+
+		// The goal banner
+		goalBack.backgroundColor = panelColour.cgColor
+		goalBack.cornerRadius = 14
+		goalBack.borderColor = NSColor(calibratedWhite: 1, alpha: 0.85).cgColor
+		goalBack.borderWidth = 2
+		goalBack.shadowColor = NSColor.black.cgColor
+		goalBack.shadowOpacity = 0.5
+		goalBack.shadowRadius = 10
+		goalBack.shadowOffset = .zero
+		style(goal, font: NSFont.systemFont(ofSize: goalFontSize, weight: .semibold), in: goalBack)
+		goal.isWrapped = true
+		goal.truncationMode = .end
+
+		for back in [hudBack, captionBack, goalBack] {
 			back.opacity = 0
 			back.zPosition = 5
-			text.font = NSFont.monospacedSystemFont(ofSize: fontSize, weight: .semibold)
-			text.fontSize = fontSize
-			text.foregroundColor = NSColor.white.cgColor
-			text.alignmentMode = .center
-			text.contentsScale = scale
-			text.truncationMode = .start
-			back.addSublayer(text)
 			root.addSublayer(back)
 		}
 
@@ -121,7 +179,51 @@ final class Overlay {
 		window.orderFrontRegardless()
 	}
 
+	func style(_ text: CATextLayer, font: NSFont, in back: CALayer) {
+		text.font = font
+		text.fontSize = font.pointSize
+		text.foregroundColor = NSColor.white.cgColor
+		text.alignmentMode = .center
+		text.contentsScale = scale
+		back.addSublayer(text)
+	}
+
 	func point(_ x: CGFloat, _ y: CGFloat) -> CGPoint { CGPoint(x: x, y: y) }
+
+	/// The usable part of the screen (below the menu bar, above the Dock), top-left origin.
+	var usable: CGRect {
+		guard let screen = NSScreen.screens.first else { return CGRect(origin: .zero, size: size) }
+		let v = screen.visibleFrame
+		return CGRect(x: v.minX - screen.frame.minX, y: screen.frame.maxY - v.maxY, width: v.width, height: v.height)
+	}
+
+	/// The frontmost app's front window on this screen (top-left origin), if it is big enough to
+	/// hold the captions; else the usable screen.
+	func area() -> CGRect {
+		let screenRect = usable
+		guard let pid = NSWorkspace.shared.frontmostApplication?.processIdentifier,
+		      let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] else {
+			return screenRect
+		}
+
+		for w in list {
+			guard (w[kCGWindowOwnerPID as String] as? Int32) == pid, (w[kCGWindowLayer as String] as? Int) == 0,
+			      let bounds = w[kCGWindowBounds as String] as? NSDictionary,
+			      let r = CGRect(dictionaryRepresentation: bounds as CFDictionary) else { continue }
+			let visible = r.intersection(screenRect)
+			if visible.width >= 480 && visible.height >= 320 { return visible }
+		}
+
+		return screenRect
+	}
+
+	/// The size `text` takes in `font`, wrapped at `maxWidth`, at most `lines` lines.
+	func measure(_ text: String, font: NSFont, maxWidth: CGFloat, lines: Int) -> CGSize {
+		let r = (text as NSString).boundingRect(with: NSSize(width: maxWidth, height: .greatestFiniteMagnitude),
+		                                       options: [.usesLineFragmentOrigin, .usesFontLeading], attributes: [.font: font])
+		let lineHeight = ceil(font.ascender - font.descender + font.leading) + 2
+		return CGSize(width: min(maxWidth, ceil(r.width) + 2), height: min(ceil(r.height), lineHeight * CGFloat(lines)))
+	}
 
 	/// Where the agent cursor is now (mid-glide too), or the real pointer's position the first time.
 	func currentCursor() -> CGPoint {
@@ -255,29 +357,30 @@ final class Overlay {
 		CATransaction.commit()
 	}
 
-	/// Lay a text layer out in its pill: centred at `centerY` (from the top), clipped to the screen.
-	func layout(_ text: CATextLayer, in back: CALayer, centerY: CGFloat) {
-		let font = NSFont.monospacedSystemFont(ofSize: text.fontSize, weight: .semibold)
-		let raw = (text.string as? String) ?? ""
-		let width = min(size.width - 80, (raw as NSString).size(withAttributes: [.font: font]).width + 36)
-		let height = text.fontSize * 1.25 + 18
+	/// Lay the key HUD out: one line, centred over the area, just above the narration (or where it would be).
+	func layoutHud() {
+		let font = NSFont.monospacedSystemFont(ofSize: hudFontSize, weight: .medium)
+		let a = area()
+		let raw = (hud.string as? String) ?? ""
+		let width = min(a.width - 40, (raw as NSString).size(withAttributes: [.font: font]).width + 28)
+		let height = hudFontSize * 1.3 + 14
+		let bottom = (captionBack.opacity > 0 ? captionTop : nil) ?? (captionY(in: a, height: 120) )
 		CATransaction.begin()
 		CATransaction.setDisableActions(true)
-		back.frame = CGRect(x: (size.width - width) / 2, y: centerY - height / 2, width: width, height: height)
-		text.frame = CGRect(x: 18, y: 9, width: width - 36, height: height - 18)
+		hudBack.frame = CGRect(x: a.midX - width / 2, y: bottom - height - 12, width: width, height: height)
+		hud.frame = CGRect(x: 14, y: 7, width: width - 28, height: height - 14)
 		CATransaction.commit()
 	}
 
-	var hudY: CGFloat {
-		// Just above the Dock / bottom of the usable area
-		let screen = NSScreen.screens.first
-		let bottomInset = screen.map { $0.visibleFrame.minY - $0.frame.minY } ?? 0
-		return size.height - bottomInset - 90
+	/// Top of a narration pill `height` tall: just below the area if there's room above the Dock, else inside its bottom edge.
+	func captionY(in a: CGRect, height: CGFloat) -> CGFloat {
+		let below = usable.maxY - a.maxY
+		return below >= height + 20 ? a.maxY + 10 : a.maxY - height - 18
 	}
 
 	func showHud(_ text: String, hold: Double = 1.1) {
 		setText(hud, text)
-		layout(hud, in: hudBack, centerY: hudY)
+		layoutHud()
 		if hudBack.opacity < 1 {
 			fade(hudBack, to: 1, duration: 0.1)
 		}
@@ -338,19 +441,59 @@ final class Overlay {
 		}
 	}
 
-	func caption(_ text: String, ttl: Double?) {
+	func caption(_ text: String, ttl: Double?, step: Int?, total: Int?, tone: String?) {
 		captionTimer?.invalidate()
 		if text.isEmpty {
 			fade(captionBack, to: 0, duration: 0.3)
 			return
 		}
 
-		setText(caption, text)
-		// Just above the key HUD: the top of the screen is where windows keep their toolbars
-		layout(caption, in: captionBack, centerY: hudY - 72)
+		let a = area()
+		let colour = tone == "done" ? doneColour : (tone == "failed" ? failedColour : accent)
+		let header: String? = {
+			if tone == "done" { return "✓ Finished" }
+			if tone == "failed" { return "✗ Stopped" }
+			if let step, let total, total > 0 { return "Step \(step) of \(total)" }
+			return nil
+		}()
+		let fraction: CGFloat? = {
+			if tone == "done" { return 1 }
+			if let step, let total, total > 0 { return CGFloat(step) / CGFloat(total) }
+			return nil
+		}()
+
+		let font = NSFont.systemFont(ofSize: captionFontSize, weight: .semibold)
+		let padX: CGFloat = 30
+		let maxText = min(a.width - 40, 1100) - padX * 2
+		let textSize = measure(text, font: font, maxWidth: maxText, lines: 2)
+		let headerHeight: CGFloat = header == nil ? 0 : stepFontSize * 1.3 + 4
+		let barHeight: CGFloat = fraction == nil ? 0 : 6 + 12
+		let width = max(textSize.width, header == nil ? 0 : 260) + padX * 2
+		let height = 16 + headerHeight + textSize.height + barHeight + 18
+		let top = captionY(in: a, height: height)
+
+		CATransaction.begin()
+		CATransaction.setDisableActions(true)
+		captionBack.frame = CGRect(x: a.midX - width / 2, y: top, width: width, height: height)
+		captionBack.borderColor = colour.cgColor
+		stepLabel.string = header ?? ""
+		stepLabel.foregroundColor = colour.cgColor
+		stepLabel.frame = CGRect(x: padX, y: 16, width: width - padX * 2, height: headerHeight)
+		caption.string = text
+		caption.frame = CGRect(x: padX, y: 16 + headerHeight, width: width - padX * 2, height: textSize.height)
+		progressTrack.isHidden = fraction == nil
+		progressTrack.frame = CGRect(x: padX, y: height - 18 - 6, width: width - padX * 2, height: 6)
+		progressFill.backgroundColor = colour.cgColor
+		CATransaction.commit()
+		// The bar grows to its new length
+		progressFill.bounds = CGRect(x: 0, y: 0, width: (width - padX * 2) * (fraction ?? 0), height: 6)
+		progressFill.position = .zero
+		captionTop = top
+
 		if captionBack.opacity < 1 {
-			fade(captionBack, to: 1, duration: 0.12)
+			fade(captionBack, to: 1, duration: 0.15)
 		}
+		if hudBack.opacity > 0 { layoutHud() }
 		if let ttl {
 			captionTimer = Timer.scheduledTimer(withTimeInterval: ttl, repeats: false) { [weak self] _ in
 				guard let self else { return }
@@ -359,8 +502,41 @@ final class Overlay {
 		}
 	}
 
+	func setGoal(_ text: String, ttl: Double?) {
+		goalTimer?.invalidate()
+		if text.isEmpty {
+			fade(goalBack, to: 0, duration: 0.3)
+			return
+		}
+
+		let a = area()
+		let font = NSFont.systemFont(ofSize: goalFontSize, weight: .semibold)
+		let padX: CGFloat = 26
+		let textSize = measure(text, font: font, maxWidth: min(a.width - 40, 1100) - padX * 2, lines: 2)
+		let width = textSize.width + padX * 2
+		let height = textSize.height + 26
+		// Just above the area if there's room below the menu bar, else inside its top edge
+		let above = a.minY - usable.minY
+		let top = above >= height + 16 ? a.minY - height - 8 : a.minY + 12
+		CATransaction.begin()
+		CATransaction.setDisableActions(true)
+		goalBack.frame = CGRect(x: a.midX - width / 2, y: top, width: width, height: height)
+		goal.string = text
+		goal.frame = CGRect(x: padX, y: 13, width: textSize.width, height: textSize.height)
+		CATransaction.commit()
+		if goalBack.opacity < 1 {
+			fade(goalBack, to: 1, duration: 0.2)
+		}
+		if let ttl {
+			goalTimer = Timer.scheduledTimer(withTimeInterval: ttl, repeats: false) { [weak self] _ in
+				guard let self else { return }
+				self.fade(self.goalBack, to: 0, duration: 0.5)
+			}
+		}
+	}
+
 	func hide() {
-		for layer in [cursor, hudBack, captionBack] {
+		for layer in [cursor, hudBack, captionBack, goalBack] {
 			fade(layer, to: 0, duration: 0.3)
 		}
 	}
@@ -387,7 +563,10 @@ final class Overlay {
 		case "type":
 			type(req["text"] as? String ?? "", ms: Double(num(req["ms"]) ?? 0))
 		case "caption":
-			caption(req["text"] as? String ?? "", ttl: (num(req["ttl"])).map(Double.init))
+			caption(req["text"] as? String ?? "", ttl: (num(req["ttl"])).map(Double.init),
+			        step: req["step"] as? Int, total: req["total"] as? Int, tone: req["tone"] as? String)
+		case "goal":
+			setGoal(req["text"] as? String ?? "", ttl: (num(req["ttl"])).map(Double.init))
 		case "hide":
 			hide()
 		default:

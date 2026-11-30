@@ -125,9 +125,26 @@ export class Presenter {
 		}
 	}
 
-	caption(text: string, ttl?: number): void {
+	/**
+	 * The narration caption: a plain-language sentence, with "Step i+1 of total" and a progress bar
+	 * when `progress` is given, or coloured as an outcome by `tone`. ttl seconds, then it fades.
+	 */
+	caption(text: string, opts: {ttl?: number; progress?: {i: number; total: number}; tone?: 'done' | 'failed'} = {}): void {
 		if (this.on) {
-			this.ov.send({cmd: 'caption', text, ...(ttl === undefined ? {} : {ttl})});
+			this.ov.send({
+				cmd: 'caption',
+				text,
+				...(opts.ttl === undefined ? {} : {ttl: opts.ttl}),
+				...(opts.progress ? {step: opts.progress.i + 1, total: opts.progress.total} : {}),
+				...(opts.tone ? {tone: opts.tone} : {}),
+			});
+		}
+	}
+
+	/** The goal banner at the top of the screen; "" hides it. */
+	goal(text: string, ttl?: number): void {
+		if (this.on) {
+			this.ov.send({cmd: 'goal', text, ...(ttl === undefined ? {} : {ttl})});
 		}
 	}
 
