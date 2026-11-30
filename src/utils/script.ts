@@ -267,6 +267,8 @@ export type ScriptDeps = {
 	/** ui_tree of the frontmost window, for the failure report. */
 	failureTree(): Promise<string>;
 	screenshot?(): Promise<{data: string; mimeType: string}>;
+	/** Told as each step starts (for the overlay's step caption). Must not throw. */
+	onStep?(i: number, total: number, step: ScriptStep): void;
 	now(): number;
 };
 
@@ -496,6 +498,7 @@ export async function runScript(
 				throw new Deadline(`the script reached its ${maxMs / 1000} s limit before step ${i}`, true);
 			}
 
+			deps.onStep?.(i, script.steps.length, step);
 			// eslint-disable-next-line no-await-in-loop
 			const raw = await runStep(step, i, remainingMs);
 			if (step.save_as) {

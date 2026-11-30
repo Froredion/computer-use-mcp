@@ -343,3 +343,17 @@ describe('colorsMatch', () => {
 		expect(colorsMatch('#ff00ff', 'ff00ff', 0)).toBe(true);
 	});
 });
+
+describe('runScript onStep', () => {
+	it('reports each step as it starts, with the total, for the overlay caption', async () => {
+		const {deps} = fake();
+		const seen: string[] = [];
+		deps.onStep = (i, total, step) => {
+			seen.push(`${i}/${total} ${step.action}`);
+		};
+
+		const r = await runScript(v([{action: 'key', text: 'cmd+l'}, {action: 'type', text: 'x'}, {action: 'wait', duration: 0.01}]), deps);
+		expect(r.ok).toBe(true);
+		expect(seen).toEqual(['0/3 key', '1/3 type', '2/3 wait']);
+	});
+});

@@ -117,9 +117,13 @@ export type ClickButton = 'left' | 'right' | 'middle' | 'double';
  * pressed through AXPress instead, which doesn't depend on what's on top; anything else is an error
  * naming the cover. OCR matches need no check: OCR only sees what is on top.
  */
+/** Called just before click_text acts, with where (logical points) and how; the overlay glides there. */
+export type BeforeClick = (target: {x: number; y: number; rect: Rect; method: 'mouse' | 'AXPress'}) => Promise<void>;
+
 export async function clickText(
 	opts: Target & {text: string; role?: string | undefined; button?: ClickButton | undefined; index?: number | undefined},
 	space: ScreenSpace,
+	beforeClick?: BeforeClick,
 ) {
 	const t0 = performance.now();
 	const r = await findText(opts.text, opts.role, opts, space);
@@ -127,18 +131,20 @@ export async function clickText(
 	const button = opts.button ?? 'left';
 	const cx = Math.round(target.rect.x + (target.rect.w / 2));
 	const cy = Math.round(target.rect.y + (target.rect.h / 2));
-	let coveredBy: string | undefined;
 	if (target.source === 'ax' && target.node !== undefined) {
 		const hit = await helperCall<{ok: boolean; hit?: string}>('hittest', {
 			walk: r.tree.walk, i: target.node, x: cx, y: cy,
 		});
 		if (!hit.ok) {
-			coveredBy = hit.hit ?? 'something else';
+			const coveredBy = hit.hit ?? 'something else';
 			const pressable = pressTarget(r.tree.nodes, target.node);
 			if (!pressable || button !== 'left') {
 				throw new Error(`"${opts.text}" is covered by ${coveredBy} at (${toScreenshotBox(target.rect, space.scale).center.join(', ')}), so a click would land on that instead${pressable ? '; only a left click can be done another way (AXPress)' : ''}. Close or move what covers it, or take a screenshot to look.`);
 			}
 
+			await beforeClick?.({
+				x: cx, y: cy, rect: target.rect, method: 'AXPress',
+			});
 			const pressed = await helperCall<{pressed: boolean; err?: number}>('press', {walk: r.tree.walk, i: pressable.i});
 			if (!pressed.pressed) {
 				throw new Error(`"${opts.text}" is covered by ${coveredBy}, and pressing it through Accessibility failed (AXError ${pressed.err}).`);
@@ -150,6 +156,9 @@ export async function clickText(
 		}
 	}
 
+	await beforeClick?.({
+		x: cx, y: cy, rect: target.rect, method: 'mouse',
+	});
 	await mouse.setPosition(new Point(cx, cy));
 	if (button === 'double') {
 		await mouse.doubleClick(Button.LEFT);

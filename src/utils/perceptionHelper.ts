@@ -1,6 +1,7 @@
 import {spawn, execFileSync, type ChildProcessWithoutNullStreams} from 'node:child_process';
 import {existsSync} from 'node:fs';
 import {fileURLToPath} from 'node:url';
+import {overlay} from './overlay.js';
 
 /*
  * Client for dist/bin/perception-helper (helper/perception-helper.swift), a long-lived process that
@@ -146,6 +147,8 @@ export function explain(error: unknown): Error {
 	return error instanceof Error ? error : new Error(String(error));
 }
 
+const captureCommands = new Set(['ocr', 'ocrfind', 'thumb', 'pixel']);
+
 /**
  * Send one request to the helper. `timeoutMs` covers the first OCR call too, which can take much
  * longer while macOS loads the text-recognition model; on timeout the helper is restarted.
@@ -164,7 +167,11 @@ export async function helperCall<T = Record<string, unknown>>(cmd: string, args:
 				reject(new Error(`perception helper timed out after ${timeoutMs} ms on ${cmd}; it will be restarted`));
 			}, timeoutMs);
 			pending.set(id, {resolve: resolve as (v: Record<string, unknown>) => void, reject, timer});
-			child.stdin.write(`${JSON.stringify({id, cmd, ...args})}\n`);
+			// Screen captures leave the overlay's window out, so it's never read as screen content
+			const exclude = captureCommands.has(cmd) ? overlay.pid : undefined;
+			child.stdin.write(`${JSON.stringify({
+				id, cmd, ...args, ...(exclude ? {exclude} : {}),
+			})}\n`);
 		});
 	} catch (error) {
 		throw explain(error);
