@@ -49,12 +49,13 @@ export const scriptActions = [
 	'click_text',
 	'wait_for',
 	'pixel',
+	'focus_app',
 	'assert',
 ] as const;
 
 export type ScriptAction = typeof scriptActions[number];
 
-const perceptionActions = new Set<ScriptAction>(['ui_tree', 'find', 'click_text', 'wait_for', 'pixel']);
+const perceptionActions = new Set<ScriptAction>(['ui_tree', 'find', 'click_text', 'wait_for', 'pixel', 'focus_app']);
 /** Steps whose value `save_as` keeps, and what it holds. */
 const savable: Partial<Record<ScriptAction, 'point' | 'color'>> = {
 	find: 'point', click_text: 'point', wait_for: 'point', get_cursor_position: 'point', pixel: 'color',
@@ -210,6 +211,8 @@ export function validateScript(input: unknown, space: ScreenSpace): ValidatedScr
 			} catch (error) {
 				fail((error as Error).message);
 			}
+		} else if (step.action === 'focus_app' && !step.app) {
+			fail('app is required');
 		} else if (step.action === 'wait_for') {
 			if (!step.text && !step.change) {
 				fail('text (optionally with gone: true) or change is required');

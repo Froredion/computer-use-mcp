@@ -1,5 +1,5 @@
 import {mouse, Point, Button} from '@nut-tree-fork/nut-js';
-import {helperCall} from './perceptionHelper.js';
+import {helperCall, HelperError, pressMethod} from './perceptionHelper.js';
 import {
 	changedPixels, changeMinPixels, clickPoint, findInOcr, findInTree, formatTree, intersect, mergeOcrFallback, pickMatch, wantsOcrFallback,
 	pressTarget, regionToLogical, thumbWidth, toScreenshotBox, type AxNode, type Match, type OcrLine, type Rect,
@@ -18,6 +18,8 @@ type Tree = {
 	window?: {title: string; x: number; y: number; w: number; h: number};
 	nodes: AxNode[];
 	truncated: boolean;
+	/** Why the tree may be empty, e.g. an app running as administrator on Windows. */
+	note?: string;
 };
 
 const ms = (t0: number) => Math.round(performance.now() - t0);
@@ -44,10 +46,39 @@ export async function uiTree(target: Target, space: ScreenSpace): Promise<string
 		w ? `window ${JSON.stringify(w.title)} ${toScreenshotBox(w, space.scale).width}x${toScreenshotBox(w, space.scale).height}` : '',
 		`${lines} of ${tree.nodes.length} elements shown${omitted ? `, ${omitted} cut` : ''}${tree.truncated ? ' (walk hit its node cap)' : ''}`,
 		`${ms(t0)} ms`,
+		tree.note ?? '',
 		'format: role "label" [value=…] [disabled] [focused] @centre_x,centre_y widthxheight (screenshot pixels)',
 	].filter(Boolean).join(' | ');
 	return `${header}\n${text}`;
 }
+
+/**
+ * Bring an app to the front (its window titled `window`, if given) and give it the keyboard, so the
+ * keys and clicks that follow go there. Errors if the system refused, rather than letting input land
+ * on whatever else is in front.
+ */
+export async function focusApp(target: Target, space: ScreenSpace) {
+	if (!target.app) {
+		throw new Error('app required for focus_app');
+	}
+
+	const t0 = performance.now();
+	const r = await helperCall<{app: string; title: string; front: boolean; window?: Rect; in_front?: string; in_front_elevated?: boolean}>('activate', {app: target.app, window: target.window});
+	if (!r.front) {
+		if (r.in_front_elevated) {
+			throw new Error(`${r.app} could not be brought to the front: ${r.in_front} is in front and runs as administrator, and Windows blocks a normal process from taking focus from it or sending it input. Minimize or close that window (a person has to), or run the server as administrator.`);
+		}
+
+		throw new Error(`${r.app} ("${r.title}") could not be brought to the front${r.in_front ? ` (${r.in_front} kept it)` : ''}; click its window or taskbar button instead`);
+	}
+
+	return {
+		app: r.app, window: r.title, ...(r.window ? {box: (({x, y, width, height}) => [x, y, width, height])(toScreenshotBox(r.window, space.scale))} : {}), ms: ms(t0),
+	};
+}
+
+/** The app or window to read isn't there (yet): for wait_for that means the text isn't showing. */
+const isMissingTarget = (error: unknown) => error instanceof HelperError && (error.code === 'no_app' || error.code === 'no_window');
 
 export type FindResult = {matches: Match[]; tree: Tree; ms: number; searched: ('ax' | 'ocr')[]};
 
@@ -115,11 +146,12 @@ export type ClickButton = 'left' | 'right' | 'middle' | 'double';
  * Accessibility reports elements even when something covers them (Chrome's help bubbles, a dialog,
  * another window), and a blind click would land on the cover. So for an AX match the click point is
  * hit-tested first. If it is covered, a pressable element (button, link, checkbox, menu item…) is
- * pressed through AXPress instead, which doesn't depend on what's on top; anything else is an error
+ * pressed through AXPress (UI Automation's Invoke on Windows) instead, which doesn't depend on what's
+ * on top; anything else is an error
  * naming the cover. OCR matches need no check: OCR only sees what is on top.
  */
 /** Called just before click_text acts, with where (logical points) and how; the overlay glides there. */
-export type BeforeClick = (target: {x: number; y: number; rect: Rect; method: 'mouse' | 'AXPress'}) => Promise<void>;
+export type BeforeClick = (target: {x: number; y: number; rect: Rect; method: 'mouse' | typeof pressMethod}) => Promise<void>;
 
 export async function clickText(
 	opts: Target & {
@@ -142,19 +174,19 @@ export async function clickText(
 			const coveredBy = hit.hit ?? 'something else';
 			const pressable = pressTarget(r.tree.nodes, target.node);
 			if (!pressable || button !== 'left') {
-				throw new Error(`"${opts.text}" is covered by ${coveredBy} at (${toScreenshotBox(target.rect, space.scale).center.join(', ')}), so a click would land on that instead${pressable ? '; only a left click can be done another way (AXPress)' : ''}. Close or move what covers it, or take a screenshot to look.`);
+				throw new Error(`"${opts.text}" is covered by ${coveredBy} at (${toScreenshotBox(target.rect, space.scale).center.join(', ')}), so a click would land on that instead${pressable ? `; only a left click can be done another way (${pressMethod})` : ''}. Close or move what covers it, or take a screenshot to look.`);
 			}
 
 			await beforeClick?.({
-				x: cx, y: cy, rect: target.rect, method: 'AXPress',
+				x: cx, y: cy, rect: target.rect, method: pressMethod,
 			});
-			const pressed = await helperCall<{pressed: boolean; err?: number}>('press', {walk: r.tree.walk, i: pressable.i});
+			const pressed = await helperCall<{pressed: boolean; err?: number; why?: string}>('press', {walk: r.tree.walk, i: pressable.i});
 			if (!pressed.pressed) {
-				throw new Error(`"${opts.text}" is covered by ${coveredBy}, and pressing it through Accessibility failed (AXError ${pressed.err}).`);
+				throw new Error(`"${opts.text}" is covered by ${coveredBy}, and pressing it through ${pressMethod} failed (${pressed.why ?? `AXError ${pressed.err}`}).`);
 			}
 
 			return {
-				clicked: describeMatch(target, space.scale), method: 'AXPress', covered_by: coveredBy, ms: ms(t0),
+				clicked: describeMatch(target, space.scale), method: pressMethod, covered_by: coveredBy, ms: ms(t0),
 			};
 		}
 	}
@@ -231,20 +263,30 @@ export async function waitFor(
 	let lastOcr = -Infinity;
 	for (;;) {
 		const useOcr = Boolean(opts.gone) || performance.now() - lastOcr >= ocrEveryMs;
-		// eslint-disable-next-line no-await-in-loop
-		const r = await findText(opts.text, opts.role, opts, space, useOcr);
-		if (r.searched.includes('ocr')) {
+		let r: FindResult | undefined;
+		try {
+			// eslint-disable-next-line no-await-in-loop
+			r = await findText(opts.text, opts.role, opts, space, useOcr);
+		} catch (error) {
+			// An app still starting, or a window not open yet (or already closed), is waited out
+			if (!isMissingTarget(error)) {
+				throw error;
+			}
+		}
+
+		if (r?.searched.includes('ocr')) {
 			lastOcr = performance.now();
 		}
 
 		polls += 1;
-		const present = r.matches.length > 0;
+		const first = r?.matches[0];
+		const present = first !== undefined;
 		if (present !== Boolean(opts.gone)) {
 			return {
 				met: opts.gone ? 'gone' : 'found',
 				elapsed_ms: ms(t0),
 				polls,
-				...(present ? {match: describeMatch(r.matches[0]!, space.scale)} : {}),
+				...(first ? {match: describeMatch(first, space.scale)} : {}),
 			};
 		}
 
