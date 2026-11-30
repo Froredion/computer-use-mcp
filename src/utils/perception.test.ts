@@ -1,7 +1,7 @@
 import {describe, it, expect} from 'vitest';
 import {
-	changedPixels, findInOcr, findInTree, formatTree, intersect, matchKind, normalizeText, pickMatch,
-	pressTarget, rankMatches, regionToLogical, roleMatches, thumbWidth, toScreenshotBox, type AxNode, type Match,
+	changedPixels, findInOcr, findInTree, formatTree, intersect, matchKind, mergeOcrFallback, normalizeText, pickMatch,
+	pressTarget, rankMatches, regionToLogical, roleMatches, thumbWidth, toScreenshotBox, wantsOcrFallback, type AxNode, type Match,
 } from './perception.js';
 
 const screen = {
@@ -265,5 +265,34 @@ describe('change detection', () => {
 		expect(thumbWidth(1000)).toBe(500);
 		expect(thumbWidth(10)).toBe(16);
 		expect(thumbWidth(6000)).toBe(1280);
+	});
+});
+
+describe('OCR fallback after a tree search', () => {
+	// Freeform: a board's context menu isn't in the window's tree, so "Delete" matched only the
+	// sidebar's "Recently Deleted" and click_text clicked that instead of the menu item.
+	const sidebar = m({text: 'Recently Deleted', match: 'contains', role: 'AXStaticText'});
+	const menuItem = m({
+		source: 'ocr', text: 'Delete', match: 'exact', confidence: 1,
+	});
+	const ocrSidebar = m({
+		source: 'ocr', text: 'Recently Deleted', match: 'contains', confidence: 1,
+	});
+
+	it('runs OCR when the tree has no exact match', () => {
+		expect(wantsOcrFallback([])).toBe(true);
+		expect(wantsOcrFallback([sidebar])).toBe(true);
+		expect(wantsOcrFallback([sidebar, m({text: 'Delete', match: 'exact'})])).toBe(false);
+	});
+
+	it('ranks an exact OCR match ahead of partial tree matches, so click_text picks it', () => {
+		const merged = mergeOcrFallback([sidebar], [ocrSidebar, menuItem]);
+		expect(merged).toEqual([menuItem, sidebar]);
+		expect(pickMatch(merged, 'Delete', undefined, () => '')).toBe(menuItem);
+	});
+
+	it('keeps the tree matches when OCR has nothing better, and OCR alone when the tree had none', () => {
+		expect(mergeOcrFallback([sidebar], [ocrSidebar])).toEqual([sidebar]);
+		expect(mergeOcrFallback([], [ocrSidebar])).toEqual([ocrSidebar]);
 	});
 });

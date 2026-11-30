@@ -190,6 +190,27 @@ export function rankMatches(matches: Match[]): Match[] {
 		|| (a.rect.x - b.rect.x));
 }
 
+/** Whether a tree search should also try OCR: when it found nothing, or only partial matches. */
+export function wantsOcrFallback(ax: Match[]): boolean {
+	return !ax.some((m) => m.match === 'exact');
+}
+
+/**
+ * Combine a tree search with the OCR search run after it. With no tree matches, OCR's stand.
+ * When the tree only had partial matches ("Delete" matching a "Recently Deleted" sidebar item), an
+ * exact OCR match ranks ahead of them: an open context menu isn't in the window's tree, so its
+ * "Delete" item is only visible to OCR. Partial OCR lines are dropped then, as they mostly repeat
+ * what the tree already found.
+ */
+export function mergeOcrFallback(ax: Match[], ocr: Match[]): Match[] {
+	if (ax.length === 0) {
+		return ocr;
+	}
+
+	const exact = ocr.filter((m) => m.match === 'exact');
+	return exact.length > 0 ? rankMatches([...exact, ...ax]) : ax;
+}
+
 /**
  * Find `query` among Accessibility nodes. Only elements with a frame whose centre is on `screen`
  * count, since those are the ones that can be clicked. A text child that just repeats the label of
