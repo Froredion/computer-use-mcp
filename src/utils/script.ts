@@ -70,7 +70,7 @@ export const scriptStepSchema = z.object({
 	text: z.string().optional().describe('Key/combo (key, key_down, key_up, hold_key), text (type), scroll direction ("down:600"), or the text to look for (find, click_text, wait_for, assert)'),
 	coordinate: pointOrRef.optional().describe('(x, y) in screenshot pixels, or a saved point "$name"'),
 	start_coordinate: pointOrRef.optional().describe('Where a *_click_drag starts'),
-	offset: point.optional().describe('(dx, dy), for mouse_move_relative'),
+	offset: point.optional().describe('(dx, dy), for mouse_move_relative; on click_text, click this far from the match\'s centre'),
 	duration: z.number().positive().max(10).optional().describe('Seconds, for wait and hold_key'),
 	tracks: sequenceSchema.shape.tracks.optional().describe('For sequence: run_sequence tracks, played with the same timing'),
 	app: z.string().optional(),

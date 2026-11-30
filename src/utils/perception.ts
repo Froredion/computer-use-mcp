@@ -190,6 +190,17 @@ export function rankMatches(matches: Match[]): Match[] {
 		|| (a.rect.x - b.rect.x));
 }
 
+/**
+ * Where click_text clicks: the match's centre, moved by `offset` (logical points) if given, for a
+ * control beside its label, e.g. a toolbar icon above a caption that isn't itself clickable.
+ */
+export function clickPoint(rect: Rect, offset?: [number, number]): {x: number; y: number} {
+	return {
+		x: Math.round(rect.x + (rect.w / 2) + (offset?.[0] ?? 0)),
+		y: Math.round(rect.y + (rect.h / 2) + (offset?.[1] ?? 0)),
+	};
+}
+
 /** Whether a tree search should also try OCR: when it found nothing, or only partial matches. */
 export function wantsOcrFallback(ax: Match[]): boolean {
 	return !ax.some((m) => m.match === 'exact');

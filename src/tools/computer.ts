@@ -143,7 +143,7 @@ const actionDescription = `The action to perform. The available actions are:
 * run_sequence: Play a timed choreography of inputs in one call, with millisecond timing and no screenshots in between (see sequence).
 * ui_tree (macOS): Text outline of the frontmost window (or app) from the Accessibility API: role, label, value, state, and each element's centre and size in screenshot pixels. A few KB; no image.
 * find (macOS): Locate text (plus optional role, app, window). Searches the Accessibility tree, then on-screen text via OCR (also when the tree has only partial matches, e.g. an open context menu, which isn't in the tree). Returns matches (best first) with source "ax"/"ocr", centre, box, confidence; an empty list if nothing matches.
-* click_text (macOS): find, then click the best match's centre with the mouse (button, index optional). If something covers it, a button/link/checkbox is pressed through Accessibility instead. Errors listing the candidates if several match equally and no index is given.
+* click_text (macOS): find, then click the best match's centre with the mouse (button, index optional; offset [dx, dy] clicks beside it instead, e.g. [0, -8] for a toolbar icon above a caption that isn't clickable itself). If something covers it, a button/link/checkbox is pressed through Accessibility instead. Errors listing the candidates if several match equally and no index is given.
 * wait_for (macOS): Poll locally until text appears (or with gone: true, disappears), or until change: {region?} sees the pixels change, up to timeout seconds. Returns how long it took; errors on timeout.
 * pixel (macOS): Colour at coordinate as "#rrggbb".
 * run_script: Run a whole multi-step job (input and checks) in this one call, locally, with no round trip to you between steps (see script).`;
@@ -212,7 +212,7 @@ export function registerComputer(server: McpServer): void {
 				coordinate: coordinateSchema.optional(),
 				text: z.string().optional().describe('Text to type or key command to execute. For find, click_text and wait_for: the text to look for (case-insensitive; exact matches rank above prefix, then contains)'),
 				start_coordinate: coordinateSchema.optional().describe('(x, y): Where a *_click_drag starts. Defaults to the current cursor position.'),
-				offset: z.array(z.number()).length(2).optional().describe('(dx, dy): Relative movement in screenshot pixels, for mouse_move_relative'),
+				offset: z.array(z.number()).length(2).optional().describe('(dx, dy) in screenshot pixels: relative movement for mouse_move_relative; for click_text, click this far from the match\'s centre (a toolbar icon above its caption)'),
 				duration: z.number().positive().max(10).optional().describe('Seconds, for hold_key and wait'),
 				sequence: sequenceSchema.optional().describe(sequenceDescription),
 				script: scriptSchema.optional().describe(scriptDescription),
@@ -358,7 +358,7 @@ async function performAction(args: ActionArgs, space: ScreenSpace, show: Present
 			}
 
 			return jsonResult(await clickText({
-				text, role, app, window, button, index,
+				text, role, app, window, button, index, offset: offset && [offset[0] * scale, offset[1] * scale],
 			}, space, async ({x, y, rect, method}) => {
 				show.box(rect);
 				// AXPress doesn't use the pointer, so it stays put; the agent cursor still goes there

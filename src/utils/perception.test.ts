@@ -1,6 +1,6 @@
 import {describe, it, expect} from 'vitest';
 import {
-	changedPixels, findInOcr, findInTree, formatTree, intersect, matchKind, mergeOcrFallback, normalizeText, pickMatch,
+	changedPixels, clickPoint, findInOcr, findInTree, formatTree, intersect, matchKind, mergeOcrFallback, normalizeText, pickMatch,
 	pressTarget, rankMatches, regionToLogical, roleMatches, thumbWidth, toScreenshotBox, wantsOcrFallback, type AxNode, type Match,
 } from './perception.js';
 
@@ -294,5 +294,16 @@ describe('OCR fallback after a tree search', () => {
 	it('keeps the tree matches when OCR has nothing better, and OCR alone when the tree had none', () => {
 		expect(mergeOcrFallback([sidebar], [ocrSidebar])).toEqual([sidebar]);
 		expect(mergeOcrFallback([], [ocrSidebar])).toEqual([ocrSidebar]);
+	});
+});
+
+describe('clickPoint', () => {
+	// Roblox Studio's ribbon: clicking the "Part" caption does nothing; the icon above it inserts a Part
+	it('clicks the centre, or beside it by an offset', () => {
+		const caption = {
+			x: 100, y: 200, w: 24, h: 12,
+		};
+		expect(clickPoint(caption)).toEqual({x: 112, y: 206});
+		expect(clickPoint(caption, [0, -16])).toEqual({x: 112, y: 190});
 	});
 });
