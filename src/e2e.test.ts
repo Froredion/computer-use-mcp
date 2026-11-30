@@ -190,6 +190,7 @@ describe.each([
 			expect(result.tools.map((t) => t.name)).toEqual([
 				'computer',
 				'type_secret',
+				'memory',
 			]);
 			expect(result.tools[0]).toMatchObject({
 				name: 'computer',
@@ -198,6 +199,17 @@ describe.each([
 					type: 'object',
 				}),
 			});
+		}, 30_000);
+
+		test('should send instructions that tell the model how to work fast', async () => {
+			const result = await client.sendRequest<{instructions?: string}>({
+				jsonrpc: '2.0',
+				id: '1',
+				method: 'initialize',
+				params: {protocolVersion: '2025-06-18', capabilities: {}, clientInfo: {name: 'test', version: '1'}},
+			});
+
+			expect(result.instructions).toMatch(/run_script/);
 		}, 30_000);
 	});
 });

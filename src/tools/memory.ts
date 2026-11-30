@@ -1,0 +1,117 @@
+import type {McpServer} from '@modelcontextprotocol/sdk/server/mcp.js';
+import {z} from 'zod';
+import {jsonResult} from '../utils/response.js';
+import {validateScript} from '../utils/script.js';
+import {
+	fillParams, maxNoteChars, MemoryStore, workflowLine,
+} from '../utils/memory.js';
+
+/*
+ * The memory tool: save and manage what the agent learns on this computer (workflows and per-app
+ * notes). Saved workflows run through the computer tool's run_script; this tool only stores them.
+ */
+
+/**
+ * Steps are checked when saved, so a broken workflow fails now rather than on a later replay. Screen
+ * size isn't known to matter yet (the next run may be on another display), so coordinates are only
+ * checked for shape here; run_script checks them against the screen when the workflow runs.
+ */
+const anyScreen = {scale: 1, width: 1_000_000, height: 1_000_000};
+
+export function checkWorkflowSteps(steps: unknown[], params: Record<string, string>): void {
+	const sample = Object.fromEntries(Object.keys(params).map((k) => [k, k]));
+	validateScript(fillParams(steps, sample, params), anyScreen);
+}
+
+const description = `Keep what you learn on this computer between sessions, so later jobs take fewer calls. What's saved is listed in this server's instructions at the start of every session.
+* save_workflow: save a run_script that worked, under name (e.g. "chrome.open_url"), with description (one line: what it does), app (optional) and params ({"url": "the address to open"}): use "{{url}}" inside any step string where the value changes between runs. Run it later with the computer tool: {"action": "run_script", "workflow": "chrome.open_url", "params": {"url": "example.com"}}. Saving under an existing name replaces it.
+* get_workflow (name): its steps, to fix or extend one. delete_workflow (name).
+* note: add one short fact about app (max ${maxNoteChars} chars) that will save calls next time: where a setting lives, a control only OCR can see, a dialog that always appears, a shortcut that works.
+* notes (app): an app's notes. forget_note (app, text?): remove the notes containing text, or all of the app's notes.
+* list: every saved workflow and the apps with notes.
+Never save passwords, tokens or personal data.`;
+
+export function registerMemory(server: McpServer, store = new MemoryStore()): void {
+	server.registerTool(
+		'memory',
+		{
+			title: 'Computer Memory',
+			description,
+			inputSchema: z.object({
+				action: z.enum(['save_workflow', 'get_workflow', 'delete_workflow', 'note', 'notes', 'forget_note', 'list']),
+				name: z.string().optional().describe('Workflow name, for save_workflow, get_workflow, delete_workflow'),
+				description: z.string().max(300).optional().describe('For save_workflow: what it does, one line'),
+				app: z.string().optional().describe('The app it\'s about: required for note, notes and forget_note; optional for save_workflow'),
+				params: z.record(z.string(), z.string()).optional().describe('For save_workflow: placeholder name -> what to pass'),
+				steps: z.array(z.unknown()).optional().describe('For save_workflow: the run_script steps, with {{param}} placeholders'),
+				text: z.string().optional().describe('For note: the note. For forget_note: remove the notes containing this'),
+			}).strict(),
+			annotations: {readOnlyHint: false, destructiveHint: false},
+		},
+		async (a) => {
+			switch (a.action) {
+				case 'save_workflow': {
+					if (!a.name || !a.description || !a.steps) {
+						throw new Error('save_workflow needs name, description and steps');
+					}
+
+					const params = a.params ?? {};
+					checkWorkflowSteps(a.steps, params);
+					const {replaced} = store.saveWorkflow({
+						name: a.name, description: a.description, app: a.app, params, steps: a.steps,
+					});
+					return jsonResult({saved: a.name, replaced, steps: a.steps.length});
+				}
+
+				case 'get_workflow': {
+					const w = a.name ? store.getWorkflow(a.name) : undefined;
+					if (!w) {
+						throw new Error(`No saved workflow named "${a.name ?? ''}"`);
+					}
+
+					return jsonResult(w);
+				}
+
+				case 'delete_workflow': {
+					if (!a.name) {
+						throw new Error('delete_workflow needs name');
+					}
+
+					return jsonResult({deleted: store.deleteWorkflow(a.name)});
+				}
+
+				case 'note': {
+					if (!a.app || !a.text) {
+						throw new Error('note needs app and text');
+					}
+
+					return jsonResult(store.addNote(a.app, a.text));
+				}
+
+				case 'notes': {
+					if (!a.app) {
+						throw new Error('notes needs app');
+					}
+
+					return jsonResult(store.getNotes(a.app) ?? {app: a.app, notes: []});
+				}
+
+				case 'forget_note': {
+					if (!a.app) {
+						throw new Error('forget_note needs app');
+					}
+
+					return jsonResult({removed: store.forgetNotes(a.app, a.text)});
+				}
+
+				case 'list': {
+					return jsonResult({
+						dir: store.dir,
+						workflows: store.listWorkflows().map(workflowLine),
+						notes: store.listNotes().map((n) => ({app: n.app, notes: n.notes.length})),
+					});
+				}
+			}
+		},
+	);
+}
