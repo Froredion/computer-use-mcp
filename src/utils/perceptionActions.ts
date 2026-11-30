@@ -85,6 +85,7 @@ export function describeMatch(m: Match, scale: number) {
 		center: box.center,
 		box: [box.x, box.y, box.width, box.height],
 		...(m.enabled === false ? {enabled: false} : {}),
+		...(m.value === undefined ? {} : {value: m.value.length > 300 ? `${m.value.slice(0, 299)}…` : m.value}),
 	};
 }
 

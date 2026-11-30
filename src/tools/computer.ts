@@ -1,4 +1,5 @@
 import type {McpServer} from '@modelcontextprotocol/sdk/server/mcp.js';
+import type {CallToolResult} from '@modelcontextprotocol/sdk/types.js';
 import {z} from 'zod';
 import {
 	mouse,
@@ -6,6 +7,7 @@ import {
 	Point,
 	screen,
 	Button,
+	Key,
 } from '@nut-tree-fork/nut-js';
 import {execFileSync} from 'node:child_process';
 import sharp from 'sharp';
@@ -21,8 +23,11 @@ import {
 } from '../utils/sequence.js';
 import {playOnMac} from '../utils/sequenceMac.js';
 import {
-	clickText, find, pixel, uiTree, waitFor, type ClickButton,
+	clickText, find, findText, pixel, uiTree, waitFor, type ClickButton,
 } from '../utils/perceptionActions.js';
+import {
+	runScript, scriptSchema, validateScript, type ResolvedStep, type ScriptDeps, type ScriptResult,
+} from '../utils/script.js';
 import {assertPerceptionSupported} from '../utils/perceptionHelper.js';
 
 // Configure nut-js
@@ -107,13 +112,14 @@ const ActionEnum = z.enum([
 	'click_text',
 	'wait_for',
 	'pixel',
+	'run_script',
 ]);
 
 const perceptionActions = new Set(['ui_tree', 'find', 'click_text', 'wait_for', 'pixel']);
 
 const actionDescription = `The action to perform. The available actions are:
 * key: Press a key or key-combination on the keyboard.
-* type: Type a string of text on the keyboard.
+* type: Type a string of text on the keyboard. A newline (\\n) presses Return.
 * get_cursor_position: Get the current (x, y) pixel coordinate of the cursor on the screen.
 * mouse_move: Move the cursor to a specified (x, y) pixel coordinate on the screen.
 * left_click: Click the left mouse button. If coordinate is provided, moves to that position first.
@@ -135,12 +141,23 @@ const actionDescription = `The action to perform. The available actions are:
 * find (macOS): Locate text (plus optional role, app, window). Searches the Accessibility tree, then on-screen text via OCR. Returns matches (best first) with source "ax"/"ocr", centre, box, confidence; an empty list if nothing matches.
 * click_text (macOS): find, then click the best match's centre with the mouse (button, index optional). If something covers it, a button/link/checkbox is pressed through Accessibility instead. Errors listing the candidates if several match equally and no index is given.
 * wait_for (macOS): Poll locally until text appears (or with gone: true, disappears), or until change: {region?} sees the pixels change, up to timeout seconds. Returns how long it took; errors on timeout.
-* pixel (macOS): Colour at coordinate as "#rrggbb".`;
+* pixel (macOS): Colour at coordinate as "#rrggbb".
+* run_script: Run a whole multi-step job (input and checks) in this one call, locally, with no round trip to you between steps (see script).`;
 
 const sequenceDescription = `For run_sequence. Use it when input must be timed or simultaneous, which separate tool calls are too slow for: walking while turning a game camera, holding keys for exact times, key combos held during a drag, timed drags.
 tracks all start together at t=0; steps in a track run one after another. Step actions: key, key_down, key_up, hold_key (text + duration), type (text), click (button?, coordinate?, count?), mouse_down / mouse_up (button?, coordinate?), mouse_move (coordinate, duration? = eased glide), mouse_move_relative (offset, duration?), drag (button?, start_coordinate?, coordinate, duration?), scroll (text "down:600", coordinate?, duration?), wait (duration). Durations are seconds; coordinates and offsets are screenshot pixels. Max 60 s in total. Keys or buttons still held at the end are released. Returns planned vs actual time and the timing drift; take a screenshot afterwards to see the result.
 Example, walk forward 2 s while right-dragging the camera to turn, then jump:
 {"tracks": [[{"action": "hold_key", "text": "w", "duration": 2}, {"action": "key", "text": "space"}], [{"action": "wait", "duration": 0.3}, {"action": "mouse_down", "button": "right", "coordinate": [700, 400]}, {"action": "mouse_move_relative", "offset": [300, 0], "duration": 1.5}, {"action": "mouse_up", "button": "right"}]]}`;
+
+const scriptDescription = `For run_script: steps run in order, locally, in about a second for a typical job, where one tool call per step costs several seconds each. Use it for any job whose steps you can predict (open a URL, fill a form, go through a menu, click then wait for the result); take single actions only to look around first or to recover.
+Steps: any single action above except get_screenshot, run_sequence and run_script, with the same fields (key, type, left_click, scroll, hold_key, wait, ui_tree, find, click_text, wait_for, pixel, …), plus:
+* key_down / key_up (text): hold a key or combo across later steps, e.g. cmd while clicking several items.
+* sequence (tracks): an embedded run_sequence, same tracks and timing.
+* assert: check now, without waiting, and fail the script if false: text (with gone: true to require it absent; role/app/window optional), or pixel: {coordinate, color "#rrggbb", tolerance? (per channel, default 8)}.
+Any step may have optional: true (a failure is noted and the script carries on) and timeout (seconds; for wait_for how long to wait, default 10; otherwise a cap on the step). save_as: "name" on find, click_text, wait_for or get_cursor_position keeps the best match's centre for a later coordinate "$name" (a find with save_as fails if nothing matches); on pixel it keeps the colour, for assert pixel.color "$name".
+The whole script is checked before anything runs (max 200 steps, 120 s). It stops at the first failing step that isn't optional and returns failed_step, error and the frontmost window's ui_tree, so you can fix it in one more call (on_fail_screenshot: true adds a small screenshot). Keys and the mouse button it left held are released. On success it returns each step's time and the data of steps that return some (find matches with their value, e.g. a text field's contents; pixel colours; ui_tree text).
+Example, open a page and follow a link:
+[{"action": "key", "text": "cmd+l"}, {"action": "type", "text": "example.com\\n"}, {"action": "wait_for", "text": "Learn more", "role": "link", "timeout": 15}, {"action": "click_text", "text": "Learn more", "role": "link"}, {"action": "wait_for", "text": "Example Domains"}, {"action": "find", "text": "Address and search bar", "role": "textfield"}]`;
 
 const toolDescription = `Use a mouse and keyboard to interact with a computer, and take screenshots.
 * This is an interface to a desktop GUI. You do not have access to a terminal or applications menu. You must click on desktop icons to start applications.
@@ -161,7 +178,10 @@ Using the crosshair:
 
 Finding and checking without screenshots (macOS):
 * Prefer ui_tree, find, click_text, wait_for and pixel over get_screenshot for locating and checking things: they answer in milliseconds as text, in the same screenshot coordinates. Take a screenshot when you need to see layout or images, or when they find nothing.
-* Example: {"action": "click_text", "text": "Export", "role": "button"}, then {"action": "wait_for", "text": "Export complete", "timeout": 30}.`;
+* Example: {"action": "click_text", "text": "Export", "role": "button"}, then {"action": "wait_for", "text": "Export complete", "timeout": 30}.
+
+Doing a whole job in one call:
+* When you can predict the steps of a job, send them all as one run_script instead of one call per step: each call costs you seconds of round trip, while a script runs its steps in milliseconds each and stops with the reason and a ui_tree if anything goes wrong.`;
 
 const coordinateSchema = z
 	.array(z.number())
@@ -182,6 +202,8 @@ export function registerComputer(server: McpServer): void {
 				offset: z.array(z.number()).length(2).optional().describe('(dx, dy): Relative movement in screenshot pixels, for mouse_move_relative'),
 				duration: z.number().positive().max(10).optional().describe('Seconds, for hold_key and wait'),
 				sequence: sequenceSchema.optional().describe(sequenceDescription),
+				script: scriptSchema.optional().describe(scriptDescription),
+				on_fail_screenshot: z.boolean().optional().describe('For run_script: if it fails, also return a small screenshot'),
 				app: z.string().optional().describe('For ui_tree, find, click_text, wait_for: app name (e.g. "Google Chrome", "Finder") to look in instead of the frontmost app'),
 				window: z.string().optional().describe('For ui_tree, find, click_text, wait_for: read the window whose title contains this, instead of the focused one'),
 				role: z.string().optional().describe('For find, click_text, wait_for: only match elements of this Accessibility role, e.g. "button", "link", "textfield", "checkbox", "menuitem" (Accessibility only, so no OCR fallback)'),
@@ -199,365 +221,485 @@ export function registerComputer(server: McpServer): void {
 			},
 		},
 		async (args) => {
-			const {
-				action, coordinate, text, start_coordinate: startCoordinate, offset, duration, sequence,
-				app, window, role, index, button, gone, change, timeout,
-			} = args as {
-				action: z.infer<typeof ActionEnum>;
-				coordinate?: [number, number];
-				text?: string;
-				start_coordinate?: [number, number];
-				offset?: [number, number];
-				duration?: number;
-				sequence?: Sequence;
-				app?: string;
-				window?: string;
-				role?: string;
-				index?: number;
-				button?: ClickButton;
-				gone?: boolean;
-				change?: {region?: number[]};
-				timeout?: number;
-			};
+			const a = args as ActionArgs & {script?: unknown; on_fail_screenshot?: boolean};
+			const space = await getSpace();
+			if (a.action === 'run_script') {
+				if (a.script === undefined) {
+					throw new Error('script ([step, ...]) required for run_script');
+				}
 
-			if (perceptionActions.has(action)) {
-				assertPerceptionSupported();
+				const validated = validateScript(a.script, space);
+				if (validated.usesPerception) {
+					assertPerceptionSupported();
+				}
+
+				return scriptResultToTool(await runScript(validated, scriptDeps(space), {onFailScreenshot: a.on_fail_screenshot}));
 			}
 
-			const scale = await getApiToLogicalScale();
-			const space: ScreenSpace = {scale, width: await screen.width(), height: await screen.height()};
-
-			// Scale coordinates from API image space to logical screen space, and check they're on screen
-			const toLogical = (c: [number, number] | undefined, name: string) => (c ? toLogicalPoint(c, name, space) : undefined);
-
-			const scaledCoordinate = toLogical(coordinate, 'coordinate');
-			const scaledStart = toLogical(startCoordinate, 'start_coordinate');
-
-			// Implement system actions using nut-js
-			switch (action) {
-				case 'ui_tree':
-					return {content: [{type: 'text', text: await uiTree({app, window}, space)}]};
-
-				case 'find': {
-					if (!text) {
-						throw new Error('text required for find');
-					}
-
-					return jsonResult(await find(text, role, {app, window}, space));
-				}
-
-				case 'click_text': {
-					if (!text) {
-						throw new Error('text required for click_text');
-					}
-
-					return jsonResult(await clickText({
-						text, role, app, window, button, index,
-					}, space));
-				}
-
-				case 'wait_for':
-					return jsonResult(await waitFor({
-						text, role, app, window, gone, change, timeout: timeout ?? 10,
-					}, space));
-
-				case 'pixel': {
-					if (!scaledCoordinate) {
-						throw new Error('coordinate required for pixel');
-					}
-
-					return jsonResult({coordinate, ...await pixel(scaledCoordinate)});
-				}
-
-				case 'run_sequence': {
-					if (!sequence) {
-						throw new Error('sequence ({tracks: [[step, ...], ...]}) required for run_sequence');
-					}
-
-					// Validate the whole sequence before sending anything
-					const compiled = compileSequence(sequence, space);
-					const nativeMac = process.platform === 'darwin' && !process.env.COMPUTER_USE_MCP_NO_NATIVE_INPUT;
-					return jsonResult(nativeMac ? await playOnMac(compiled) : await playWithNut(compiled));
-				}
-
-				case 'key': {
-					if (!text) {
-						throw new Error('Text required for key');
-					}
-
-					const keys = toKeys(text);
-					await keyboard.pressKey(...keys);
-					await keyboard.releaseKey(...keys);
-
-					return jsonResult({ok: true});
-				}
-
-				case 'type': {
-					if (!text) {
-						throw new Error('Text required for type');
-					}
-
-					if (process.platform === 'linux' && hasXdotool()) {
-						xdotoolType(text);
-					} else {
-						await keyboard.type(text);
-					}
-
-					return jsonResult({ok: true});
-				}
-
-				case 'get_cursor_position': {
-					const pos = await mouse.getPosition();
-					// Return coordinates in API image space (scaled down from logical)
-					// so Claude can correlate with what it sees in screenshots
-					return jsonResult({
-						x: Math.round(pos.x / scale),
-						y: Math.round(pos.y / scale),
-					});
-				}
-
-				case 'mouse_move': {
-					if (!scaledCoordinate) {
-						throw new Error('Coordinate required for mouse_move');
-					}
-
-					await mouse.setPosition(new Point(scaledCoordinate[0], scaledCoordinate[1]));
-					return jsonResult({ok: true});
-				}
-
-				case 'left_click': {
-					if (scaledCoordinate) {
-						await mouse.setPosition(new Point(scaledCoordinate[0], scaledCoordinate[1]));
-					}
-
-					await mouse.leftClick();
-					return jsonResult({ok: true});
-				}
-
-				case 'left_click_drag':
-				case 'right_click_drag':
-				case 'middle_click_drag': {
-					if (!scaledCoordinate) {
-						throw new Error(`Coordinate required for ${action}`);
-					}
-
-					const from = scaledStart ? {x: scaledStart[0], y: scaledStart[1]} : await mouse.getPosition();
-					const button = action.split('_')[0] as DragButton;
-					await drag(button, {x: from.x, y: from.y}, {x: scaledCoordinate[0], y: scaledCoordinate[1]});
-					return jsonResult({ok: true});
-				}
-
-				case 'left_mouse_down':
-				case 'left_mouse_up': {
-					if (scaledCoordinate) {
-						await mouse.setPosition(new Point(scaledCoordinate[0], scaledCoordinate[1]));
-					}
-
-					await (action === 'left_mouse_down' ? mouse.pressButton(Button.LEFT) : mouse.releaseButton(Button.LEFT));
-					return jsonResult({ok: true});
-				}
-
-				case 'mouse_move_relative': {
-					if (!offset) {
-						throw new Error('offset (dx, dy) required for mouse_move_relative');
-					}
-
-					await moveRelative(Math.round(offset[0] * scale), Math.round(offset[1] * scale));
-					return jsonResult({ok: true});
-				}
-
-				case 'hold_key': {
-					if (!text) {
-						throw new Error('Text required for hold_key');
-					}
-
-					if (!duration) {
-						throw new Error('duration (seconds) required for hold_key');
-					}
-
-					const keys = toKeys(text);
-					await keyboard.pressKey(...keys);
-					try {
-						await new Promise((resolve) => {
-							setTimeout(resolve, duration * 1000);
-						});
-					} finally {
-						await keyboard.releaseKey(...keys);
-					}
-
-					return jsonResult({ok: true});
-				}
-
-				case 'wait': {
-					if (!duration) {
-						throw new Error('duration (seconds) required for wait');
-					}
-
-					await new Promise((resolve) => {
-						setTimeout(resolve, duration * 1000);
-					});
-					return jsonResult({ok: true});
-				}
-
-				case 'right_click': {
-					if (scaledCoordinate) {
-						await mouse.setPosition(new Point(scaledCoordinate[0], scaledCoordinate[1]));
-					}
-
-					await mouse.rightClick();
-					return jsonResult({ok: true});
-				}
-
-				case 'middle_click': {
-					if (scaledCoordinate) {
-						await mouse.setPosition(new Point(scaledCoordinate[0], scaledCoordinate[1]));
-					}
-
-					await mouse.click(Button.MIDDLE);
-					return jsonResult({ok: true});
-				}
-
-				case 'double_click': {
-					if (scaledCoordinate) {
-						await mouse.setPosition(new Point(scaledCoordinate[0], scaledCoordinate[1]));
-					}
-
-					await mouse.doubleClick(Button.LEFT);
-					return jsonResult({ok: true});
-				}
-
-				case 'scroll': {
-					if (!scaledCoordinate) {
-						throw new Error('Coordinate required for scroll');
-					}
-
-					if (!text) {
-						throw new Error('Text required for scroll (direction like "up", "down:5")');
-					}
-
-					// Parse direction and optional amount from text (e.g. "down" or "down:5")
-					const parts = text.split(':');
-					const direction = parts[0];
-					const amountStr = parts[1];
-					const amount = amountStr ? parseInt(amountStr, 10) : 300;
-
-					if (!direction) {
-						throw new Error('Scroll direction required');
-					}
-
-					if (amountStr !== undefined && (isNaN(amount) || amount <= 0)) {
-						throw new Error(`Invalid scroll amount: ${amountStr}`);
-					}
-
-					// Move to position first
-					await mouse.setPosition(new Point(scaledCoordinate[0], scaledCoordinate[1]));
-
-					// Scroll in the specified direction
-					switch (direction.toLowerCase()) {
-						case 'up':
-							await mouse.scrollUp(amount);
-							break;
-						case 'down':
-							await mouse.scrollDown(amount);
-							break;
-						case 'left':
-							await mouse.scrollLeft(amount);
-							break;
-						case 'right':
-							await mouse.scrollRight(amount);
-							break;
-						default:
-							throw new Error(`Invalid scroll direction: ${direction}. Use "up", "down", "left", or "right"`);
-					}
-
-					return jsonResult({ok: true});
-				}
-
-				case 'get_screenshot': {
-					// Get cursor position in logical coordinates
-					const cursorPos = await mouse.getPosition();
-
-					// Capture the entire screen (may be at physical resolution, e.g. Retina or Windows display scaling)
-					const image = await grabScreen();
-
-					// Then resize into API image space, so its pixels line up with the coordinates we scale back up
-					const apiSize = getApiImageSize(await screen.width(), await screen.height());
-					if (image.getWidth() !== apiSize.width || image.getHeight() !== apiSize.height) {
-						image.resize(apiSize.width, apiSize.height);
-					}
-
-					// Calculate cursor position in API image coordinates
-					// cursor is in logical coords, need to convert to API image coords
-					const cursorInImageX = Math.floor(cursorPos.x / scale);
-					const cursorInImageY = Math.floor(cursorPos.y / scale);
-
-					// Draw a crosshair at cursor position (red color)
-					const crosshairSize = 20;
-					const crosshairColor = 0xFF0000FF; // Red with full opacity (RGBA)
-					const imageWidth = image.getWidth();
-					const imageHeight = image.getHeight();
-
-					// Draw horizontal line
-					for (let x = Math.max(0, cursorInImageX - crosshairSize); x <= Math.min(imageWidth - 1, cursorInImageX + crosshairSize); x++) {
-						if (cursorInImageY >= 0 && cursorInImageY < imageHeight) {
-							image.setPixelColor(crosshairColor, x, cursorInImageY);
-							// Make it thicker
-							if (cursorInImageY > 0) {
-								image.setPixelColor(crosshairColor, x, cursorInImageY - 1);
-							}
-
-							if (cursorInImageY < imageHeight - 1) {
-								image.setPixelColor(crosshairColor, x, cursorInImageY + 1);
-							}
-						}
-					}
-
-					// Draw vertical line
-					for (let y = Math.max(0, cursorInImageY - crosshairSize); y <= Math.min(imageHeight - 1, cursorInImageY + crosshairSize); y++) {
-						if (cursorInImageX >= 0 && cursorInImageX < imageWidth) {
-							image.setPixelColor(crosshairColor, cursorInImageX, y);
-							// Make it thicker
-							if (cursorInImageX > 0) {
-								image.setPixelColor(crosshairColor, cursorInImageX - 1, y);
-							}
-
-							if (cursorInImageX < imageWidth - 1) {
-								image.setPixelColor(crosshairColor, cursorInImageX + 1, y);
-							}
-						}
-					}
-
-					// Get PNG buffer from Jimp
-					const pngBuffer = await image.getBufferAsync('image/png');
-
-					// Compress PNG using sharp, to fit size limits
-					const optimizedBuffer = await sharp(pngBuffer)
-						.png({quality: 80, compressionLevel: 9})
-						.toBuffer();
-
-					// Convert optimized buffer to base64
-					const base64Data = optimizedBuffer.toString('base64');
-
-					return {
-						content: [
-							{
-								type: 'text',
-								text: JSON.stringify({
-									// Report the image dimensions - Claude should use coordinates within this space
-									// These may differ from the actual display due to scaling for API limits
-									image_width: imageWidth,
-									image_height: imageHeight,
-								}),
-							},
-							{
-								type: 'image',
-								data: base64Data,
-								mimeType: 'image/png',
-							},
-						],
-					};
-				}
-			}
+			return performAction(a, space);
 		},
 	);
+}
+
+type ActionArgs = {
+	action: z.infer<typeof ActionEnum>;
+	coordinate?: [number, number] | undefined;
+	text?: string | undefined;
+	start_coordinate?: [number, number] | undefined;
+	offset?: [number, number] | undefined;
+	duration?: number | undefined;
+	sequence?: Sequence | undefined;
+	app?: string | undefined;
+	window?: string | undefined;
+	role?: string | undefined;
+	index?: number | undefined;
+	button?: ClickButton | undefined;
+	gone?: boolean | undefined;
+	change?: {region?: number[]} | undefined;
+	timeout?: number | undefined;
+};
+
+async function getSpace(): Promise<ScreenSpace> {
+	const scale = await getApiToLogicalScale();
+	return {scale, width: await screen.width(), height: await screen.height()};
+}
+
+/** One action, as a single tool call or a run_script step. Coordinates are screenshot pixels. */
+async function performAction(args: ActionArgs, space: ScreenSpace): Promise<CallToolResult> {
+	const {
+		action, coordinate, text, start_coordinate: startCoordinate, offset, duration, sequence,
+		app, window, role, index, button, gone, change, timeout,
+	} = args;
+	const {scale} = space;
+
+	if (perceptionActions.has(action)) {
+		assertPerceptionSupported();
+	}
+
+	// Scale coordinates from API image space to logical screen space, and check they're on screen
+	const toLogical = (c: [number, number] | undefined, name: string) => (c ? toLogicalPoint(c, name, space) : undefined);
+
+	const scaledCoordinate = toLogical(coordinate, 'coordinate');
+	const scaledStart = toLogical(startCoordinate, 'start_coordinate');
+
+	// Implement system actions using nut-js
+	switch (action) {
+		case 'ui_tree':
+			return {content: [{type: 'text', text: await uiTree({app, window}, space)}]};
+
+		case 'find': {
+			if (!text) {
+				throw new Error('text required for find');
+			}
+
+			return jsonResult(await find(text, role, {app, window}, space));
+		}
+
+		case 'click_text': {
+			if (!text) {
+				throw new Error('text required for click_text');
+			}
+
+			return jsonResult(await clickText({
+				text, role, app, window, button, index,
+			}, space));
+		}
+
+		case 'wait_for':
+			return jsonResult(await waitFor({
+				text, role, app, window, gone, change, timeout: timeout ?? 10,
+			}, space));
+
+		case 'pixel': {
+			if (!scaledCoordinate) {
+				throw new Error('coordinate required for pixel');
+			}
+
+			return jsonResult({coordinate, ...await pixel(scaledCoordinate)});
+		}
+
+		case 'run_sequence': {
+			if (!sequence) {
+				throw new Error('sequence ({tracks: [[step, ...], ...]}) required for run_sequence');
+			}
+
+			// Validate the whole sequence before sending anything
+			const compiled = compileSequence(sequence, space);
+			const nativeMac = process.platform === 'darwin' && !process.env.COMPUTER_USE_MCP_NO_NATIVE_INPUT;
+			return jsonResult(nativeMac ? await playOnMac(compiled) : await playWithNut(compiled));
+		}
+
+		case 'key': {
+			if (!text) {
+				throw new Error('Text required for key');
+			}
+
+			const keys = toKeys(text);
+			await keyboard.pressKey(...keys);
+			await keyboard.releaseKey(...keys);
+
+			return jsonResult({ok: true});
+		}
+
+		case 'type': {
+			if (!text) {
+				throw new Error('Text required for type');
+			}
+
+			if (process.platform === 'linux' && hasXdotool()) {
+				xdotoolType(text);
+			} else {
+				// keyboard.type doesn't press Return for a newline (at least on macOS), so send one per line break
+				for (const [n, line] of text.split(/\r?\n/).entries()) {
+					if (n > 0) {
+						// eslint-disable-next-line no-await-in-loop
+						await keyboard.pressKey(Key.Return);
+						// eslint-disable-next-line no-await-in-loop
+						await keyboard.releaseKey(Key.Return);
+					}
+
+					if (line) {
+						// eslint-disable-next-line no-await-in-loop
+						await keyboard.type(line);
+					}
+				}
+			}
+
+			return jsonResult({ok: true});
+		}
+
+		case 'get_cursor_position': {
+			const pos = await mouse.getPosition();
+			// Return coordinates in API image space (scaled down from logical)
+			// so Claude can correlate with what it sees in screenshots
+			return jsonResult({
+				x: Math.round(pos.x / scale),
+				y: Math.round(pos.y / scale),
+			});
+		}
+
+		case 'mouse_move': {
+			if (!scaledCoordinate) {
+				throw new Error('Coordinate required for mouse_move');
+			}
+
+			await mouse.setPosition(new Point(scaledCoordinate[0], scaledCoordinate[1]));
+			return jsonResult({ok: true});
+		}
+
+		case 'left_click': {
+			if (scaledCoordinate) {
+				await mouse.setPosition(new Point(scaledCoordinate[0], scaledCoordinate[1]));
+			}
+
+			await mouse.leftClick();
+			return jsonResult({ok: true});
+		}
+
+		case 'left_click_drag':
+		case 'right_click_drag':
+		case 'middle_click_drag': {
+			if (!scaledCoordinate) {
+				throw new Error(`Coordinate required for ${action}`);
+			}
+
+			const from = scaledStart ? {x: scaledStart[0], y: scaledStart[1]} : await mouse.getPosition();
+			const button = action.split('_')[0] as DragButton;
+			await drag(button, {x: from.x, y: from.y}, {x: scaledCoordinate[0], y: scaledCoordinate[1]});
+			return jsonResult({ok: true});
+		}
+
+		case 'left_mouse_down':
+		case 'left_mouse_up': {
+			if (scaledCoordinate) {
+				await mouse.setPosition(new Point(scaledCoordinate[0], scaledCoordinate[1]));
+			}
+
+			await (action === 'left_mouse_down' ? mouse.pressButton(Button.LEFT) : mouse.releaseButton(Button.LEFT));
+			return jsonResult({ok: true});
+		}
+
+		case 'mouse_move_relative': {
+			if (!offset) {
+				throw new Error('offset (dx, dy) required for mouse_move_relative');
+			}
+
+			await moveRelative(Math.round(offset[0] * scale), Math.round(offset[1] * scale));
+			return jsonResult({ok: true});
+		}
+
+		case 'hold_key': {
+			if (!text) {
+				throw new Error('Text required for hold_key');
+			}
+
+			if (!duration) {
+				throw new Error('duration (seconds) required for hold_key');
+			}
+
+			const keys = toKeys(text);
+			await keyboard.pressKey(...keys);
+			try {
+				await new Promise((resolve) => {
+					setTimeout(resolve, duration * 1000);
+				});
+			} finally {
+				await keyboard.releaseKey(...keys);
+			}
+
+			return jsonResult({ok: true});
+		}
+
+		case 'wait': {
+			if (!duration) {
+				throw new Error('duration (seconds) required for wait');
+			}
+
+			await new Promise((resolve) => {
+				setTimeout(resolve, duration * 1000);
+			});
+			return jsonResult({ok: true});
+		}
+
+		case 'right_click': {
+			if (scaledCoordinate) {
+				await mouse.setPosition(new Point(scaledCoordinate[0], scaledCoordinate[1]));
+			}
+
+			await mouse.rightClick();
+			return jsonResult({ok: true});
+		}
+
+		case 'middle_click': {
+			if (scaledCoordinate) {
+				await mouse.setPosition(new Point(scaledCoordinate[0], scaledCoordinate[1]));
+			}
+
+			await mouse.click(Button.MIDDLE);
+			return jsonResult({ok: true});
+		}
+
+		case 'double_click': {
+			if (scaledCoordinate) {
+				await mouse.setPosition(new Point(scaledCoordinate[0], scaledCoordinate[1]));
+			}
+
+			await mouse.doubleClick(Button.LEFT);
+			return jsonResult({ok: true});
+		}
+
+		case 'scroll': {
+			if (!scaledCoordinate) {
+				throw new Error('Coordinate required for scroll');
+			}
+
+			if (!text) {
+				throw new Error('Text required for scroll (direction like "up", "down:5")');
+			}
+
+			// Parse direction and optional amount from text (e.g. "down" or "down:5")
+			const parts = text.split(':');
+			const direction = parts[0];
+			const amountStr = parts[1];
+			const amount = amountStr ? parseInt(amountStr, 10) : 300;
+
+			if (!direction) {
+				throw new Error('Scroll direction required');
+			}
+
+			if (amountStr !== undefined && (isNaN(amount) || amount <= 0)) {
+				throw new Error(`Invalid scroll amount: ${amountStr}`);
+			}
+
+			// Move to position first
+			await mouse.setPosition(new Point(scaledCoordinate[0], scaledCoordinate[1]));
+
+			// Scroll in the specified direction
+			switch (direction.toLowerCase()) {
+				case 'up':
+					await mouse.scrollUp(amount);
+					break;
+				case 'down':
+					await mouse.scrollDown(amount);
+					break;
+				case 'left':
+					await mouse.scrollLeft(amount);
+					break;
+				case 'right':
+					await mouse.scrollRight(amount);
+					break;
+				default:
+					throw new Error(`Invalid scroll direction: ${direction}. Use "up", "down", "left", or "right"`);
+			}
+
+			return jsonResult({ok: true});
+		}
+
+		case 'run_script':
+			throw new Error('run_script is handled by the tool, not as a single action');
+
+		case 'get_screenshot': {
+			// Get cursor position in logical coordinates
+			const cursorPos = await mouse.getPosition();
+
+			// Capture the entire screen (may be at physical resolution, e.g. Retina or Windows display scaling)
+			const image = await grabScreen();
+
+			// Then resize into API image space, so its pixels line up with the coordinates we scale back up
+			const apiSize = getApiImageSize(await screen.width(), await screen.height());
+			if (image.getWidth() !== apiSize.width || image.getHeight() !== apiSize.height) {
+				image.resize(apiSize.width, apiSize.height);
+			}
+
+			// Calculate cursor position in API image coordinates
+			// cursor is in logical coords, need to convert to API image coords
+			const cursorInImageX = Math.floor(cursorPos.x / scale);
+			const cursorInImageY = Math.floor(cursorPos.y / scale);
+
+			// Draw a crosshair at cursor position (red color)
+			const crosshairSize = 20;
+			const crosshairColor = 0xFF0000FF; // Red with full opacity (RGBA)
+			const imageWidth = image.getWidth();
+			const imageHeight = image.getHeight();
+
+			// Draw horizontal line
+			for (let x = Math.max(0, cursorInImageX - crosshairSize); x <= Math.min(imageWidth - 1, cursorInImageX + crosshairSize); x++) {
+				if (cursorInImageY >= 0 && cursorInImageY < imageHeight) {
+					image.setPixelColor(crosshairColor, x, cursorInImageY);
+					// Make it thicker
+					if (cursorInImageY > 0) {
+						image.setPixelColor(crosshairColor, x, cursorInImageY - 1);
+					}
+
+					if (cursorInImageY < imageHeight - 1) {
+						image.setPixelColor(crosshairColor, x, cursorInImageY + 1);
+					}
+				}
+			}
+
+			// Draw vertical line
+			for (let y = Math.max(0, cursorInImageY - crosshairSize); y <= Math.min(imageHeight - 1, cursorInImageY + crosshairSize); y++) {
+				if (cursorInImageX >= 0 && cursorInImageX < imageWidth) {
+					image.setPixelColor(crosshairColor, cursorInImageX, y);
+					// Make it thicker
+					if (cursorInImageX > 0) {
+						image.setPixelColor(crosshairColor, cursorInImageX - 1, y);
+					}
+
+					if (cursorInImageX < imageWidth - 1) {
+						image.setPixelColor(crosshairColor, cursorInImageX + 1, y);
+					}
+				}
+			}
+
+			// Get PNG buffer from Jimp
+			const pngBuffer = await image.getBufferAsync('image/png');
+
+			// Compress PNG using sharp, to fit size limits
+			const optimizedBuffer = await sharp(pngBuffer)
+				.png({quality: 80, compressionLevel: 9})
+				.toBuffer();
+
+			// Convert optimized buffer to base64
+			const base64Data = optimizedBuffer.toString('base64');
+
+			return {
+				content: [
+					{
+						type: 'text',
+						text: JSON.stringify({
+							// Report the image dimensions - Claude should use coordinates within this space
+							// These may differ from the actual display due to scaling for API limits
+							image_width: imageWidth,
+							image_height: imageHeight,
+						}),
+					},
+					{
+						type: 'image',
+						data: base64Data,
+						mimeType: 'image/png',
+					},
+				],
+			};
+		}
+	}
+}
+
+/** A small JPEG of the screen, for a failed run_script that asked for one. */
+async function smallScreenshot(): Promise<{data: string; mimeType: string}> {
+	const image = await grabScreen();
+	const png = await image.getBufferAsync('image/png');
+	const jpeg = await sharp(png).resize({width: 800, withoutEnlargement: true}).jpeg({quality: 60}).toBuffer();
+	return {data: jpeg.toString('base64'), mimeType: 'image/jpeg'};
+}
+
+/** The real actions behind run_script. */
+function scriptDeps(space: ScreenSpace): ScriptDeps {
+	return {
+		async act(step: ResolvedStep) {
+			if (step.action === 'key_down' || step.action === 'key_up') {
+				const keys = toKeys(step.text!);
+				await (step.action === 'key_down' ? keyboard.pressKey(...keys) : keyboard.releaseKey(...keys));
+				return undefined;
+			}
+
+			if (step.action === 'sequence') {
+				const compiled = compileSequence({tracks: step.tracks!}, space);
+				const nativeMac = process.platform === 'darwin' && !process.env.COMPUTER_USE_MCP_NO_NATIVE_INPUT;
+				return nativeMac ? playOnMac(compiled) : playWithNut(compiled);
+			}
+
+			if (step.action === 'assert') {
+				throw new Error('assert is run by the script runner');
+			}
+
+			const result = await performAction(step as ActionArgs, space);
+			if (step.action === 'ui_tree') {
+				const [first] = result.content;
+				return first?.type === 'text' ? first.text : undefined;
+			}
+
+			return result.structuredContent;
+		},
+		async textShown(step) {
+			const r = await findText(step.text!, step.role, {app: step.app, window: step.window}, space);
+			return r.matches.length > 0;
+		},
+		async pixelHex(coordinate) {
+			return (await pixel(toLogicalPoint(coordinate, 'pixel.coordinate', space))).hex;
+		},
+		async releaseKey(text) {
+			await keyboard.releaseKey(...toKeys(text));
+		},
+		async releaseLeftButton() {
+			await mouse.releaseButton(Button.LEFT);
+		},
+		async failureTree() {
+			assertPerceptionSupported();
+			return uiTree({}, space);
+		},
+		screenshot: smallScreenshot,
+		now: () => performance.now(),
+	};
+}
+
+/** The JSON summary first, then any ui_tree text (kept out of the JSON so it reads as plain lines), then the screenshot. */
+function scriptResultToTool(r: ScriptResult): CallToolResult {
+	const {
+		trees, fail_tree: failTree, fail_screenshot: shot, ...summary
+	} = r;
+	const content: CallToolResult['content'] = [{type: 'text', text: JSON.stringify(summary)}];
+	for (const t of trees) {
+		content.push({type: 'text', text: `ui_tree (step ${t.i}):\n${t.text}`});
+	}
+
+	if (failTree) {
+		content.push({type: 'text', text: `ui_tree of the frontmost window when step ${r.failed_step} failed:\n${failTree}`});
+	}
+
+	if (shot) {
+		content.push({type: 'image', data: shot.data, mimeType: shot.mimeType});
+	}
+
+	return {content, ...(r.ok ? {} : {isError: true})};
 }

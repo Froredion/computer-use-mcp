@@ -53,6 +53,8 @@ export type Match = {
 	rect: Rect;
 	role?: string;
 	enabled?: boolean;
+	/** The element's value when it isn't the text that matched, e.g. a text field's contents or a URL. */
+	value?: string;
 	/** Index into the helper's walk, for AXPress. */
 	node?: number;
 };
@@ -213,6 +215,7 @@ export function findInTree(nodes: AxNode[], query: string, screen: Rect, role?: 
 		if (best) {
 			found.set(n.i, {
 				source: 'ax', text: best.text, match: best.kind, confidence: 1, rect, role: n.role, enabled: n.en, node: n.i,
+				...(n.value && n.value !== best.text && nodeTexts(n).includes(n.value) ? {value: n.value} : {}),
 			});
 		}
 	}
