@@ -59,6 +59,17 @@ describe('findInTree', () => {
 		expect(matches.map((m) => [m.node, m.match])).toEqual([[2, 'exact'], [1, 'prefix']]);
 	});
 
+	it('finds buttons labelled "0" and "1" but not checkboxes whose state value is "1"', () => {
+		const nodes = tree([
+			[-1, 'AXWindow', {w: 1000, h: 800}],
+			[0, 'AXButton', {desc: '1', x: 10}],
+			[0, 'AXButton', {title: '0', x: 100}],
+			[0, 'AXCheckBox', {title: 'Wrap', value: '1', x: 200}],
+		]);
+		expect(findInTree(nodes, '1', screen).map((m) => m.node)).toEqual([1]);
+		expect(findInTree(nodes, '0', screen).map((m) => m.node)).toEqual([2]);
+	});
+
 	it('drops elements without a frame, with no size or off screen', () => {
 		const nodes = tree([
 			[-1, 'AXWindow', {w: 1000, h: 800}],
