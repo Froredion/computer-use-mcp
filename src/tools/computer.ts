@@ -20,6 +20,10 @@ import {
 	compileSequence, playWithNut, sequenceSchema, type Sequence,
 } from '../utils/sequence.js';
 import {playOnMac} from '../utils/sequenceMac.js';
+import {
+	clickText, find, pixel, uiTree, waitFor, type ClickButton,
+} from '../utils/perceptionActions.js';
+import {assertPerceptionSupported} from '../utils/perceptionHelper.js';
 
 // Configure nut-js
 mouse.config.autoDelayMs = 100;
@@ -98,7 +102,14 @@ const ActionEnum = z.enum([
 	'get_screenshot',
 	'get_cursor_position',
 	'run_sequence',
+	'ui_tree',
+	'find',
+	'click_text',
+	'wait_for',
+	'pixel',
 ]);
+
+const perceptionActions = new Set(['ui_tree', 'find', 'click_text', 'wait_for', 'pixel']);
 
 const actionDescription = `The action to perform. The available actions are:
 * key: Press a key or key-combination on the keyboard.
@@ -119,7 +130,12 @@ const actionDescription = `The action to perform. The available actions are:
 * double_click: Double-click the left mouse button. If coordinate is provided, moves to that position first.
 * scroll: Scroll the screen in a specified direction. Requires coordinate (moves there first) and text parameter with direction: "up", "down", "left", or "right". Optionally append ":N" to scroll N pixels (default 300), e.g. "down:500".
 * get_screenshot: Take a screenshot of the screen.
-* run_sequence: Play a timed choreography of inputs in one call, with millisecond timing and no screenshots in between (see sequence).`;
+* run_sequence: Play a timed choreography of inputs in one call, with millisecond timing and no screenshots in between (see sequence).
+* ui_tree (macOS): Text outline of the frontmost window (or app) from the Accessibility API: role, label, value, state, and each element's centre and size in screenshot pixels. A few KB; no image.
+* find (macOS): Locate text (plus optional role, app, window). Searches the Accessibility tree, then on-screen text via OCR. Returns matches (best first) with source "ax"/"ocr", centre, box, confidence; an empty list if nothing matches.
+* click_text (macOS): find, then click the best match's centre with the mouse (button, index optional). If something covers it, a button/link/checkbox is pressed through Accessibility instead. Errors listing the candidates if several match equally and no index is given.
+* wait_for (macOS): Poll locally until text appears (or with gone: true, disappears), or until change: {region?} sees the pixels change, up to timeout seconds. Returns how long it took; errors on timeout.
+* pixel (macOS): Colour at coordinate as "#rrggbb".`;
 
 const sequenceDescription = `For run_sequence. Use it when input must be timed or simultaneous, which separate tool calls are too slow for: walking while turning a game camera, holding keys for exact times, key combos held during a drag, timed drags.
 tracks all start together at t=0; steps in a track run one after another. Step actions: key, key_down, key_up, hold_key (text + duration), type (text), click (button?, coordinate?, count?), mouse_down / mouse_up (button?, coordinate?), mouse_move (coordinate, duration? = eased glide), mouse_move_relative (offset, duration?), drag (button?, start_coordinate?, coordinate, duration?), scroll (text "down:600", coordinate?, duration?), wait (duration). Durations are seconds; coordinates and offsets are screenshot pixels. Max 60 s in total. Keys or buttons still held at the end are released. Returns planned vs actual time and the timing drift; take a screenshot afterwards to see the result.
@@ -141,7 +157,11 @@ Window focus:
 Using the crosshair:
 * Screenshots show a red crosshair at the current cursor position.
 * After clicking, check where the crosshair appears vs your target. If it missed, adjust coordinates proportionally to the distance - start with large adjustments and refine. Avoid small incremental changes when the crosshair is far from the target (distances are often further than you expect).
-* Consider display dimensions when estimating positions. E.g. if it's 90% to the bottom of the screen, the coordinates should reflect this.`;
+* Consider display dimensions when estimating positions. E.g. if it's 90% to the bottom of the screen, the coordinates should reflect this.
+
+Finding and checking without screenshots (macOS):
+* Prefer ui_tree, find, click_text, wait_for and pixel over get_screenshot for locating and checking things: they answer in milliseconds as text, in the same screenshot coordinates. Take a screenshot when you need to see layout or images, or when they find nothing.
+* Example: {"action": "click_text", "text": "Export", "role": "button"}, then {"action": "wait_for", "text": "Export complete", "timeout": 30}.`;
 
 const coordinateSchema = z
 	.array(z.number())
@@ -157,11 +177,21 @@ export function registerComputer(server: McpServer): void {
 			inputSchema: z.object({
 				action: ActionEnum.describe(actionDescription),
 				coordinate: coordinateSchema.optional(),
-				text: z.string().optional().describe('Text to type or key command to execute'),
+				text: z.string().optional().describe('Text to type or key command to execute. For find, click_text and wait_for: the text to look for (case-insensitive; exact matches rank above prefix, then contains)'),
 				start_coordinate: coordinateSchema.optional().describe('(x, y): Where a *_click_drag starts. Defaults to the current cursor position.'),
 				offset: z.array(z.number()).length(2).optional().describe('(dx, dy): Relative movement in screenshot pixels, for mouse_move_relative'),
 				duration: z.number().positive().max(10).optional().describe('Seconds, for hold_key and wait'),
 				sequence: sequenceSchema.optional().describe(sequenceDescription),
+				app: z.string().optional().describe('For ui_tree, find, click_text, wait_for: app name (e.g. "Google Chrome", "Finder") to look in instead of the frontmost app'),
+				window: z.string().optional().describe('For ui_tree, find, click_text, wait_for: read the window whose title contains this, instead of the focused one'),
+				role: z.string().optional().describe('For find, click_text, wait_for: only match elements of this Accessibility role, e.g. "button", "link", "textfield", "checkbox", "menuitem" (Accessibility only, so no OCR fallback)'),
+				index: z.number().int().min(0).optional().describe('For click_text: which of find\'s matches to click (0 = first), when several match'),
+				button: z.enum(['left', 'right', 'middle', 'double']).optional().describe('For click_text: mouse button, or "double" for a double click. Default left'),
+				gone: z.boolean().optional().describe('For wait_for with text: wait until the text is no longer shown'),
+				change: z.object({
+					region: z.array(z.number()).length(4).optional().describe('[x, y, width, height] in screenshot pixels; default the whole screen'),
+				}).strict().optional().describe('For wait_for: wait until the pixels in region change'),
+				timeout: z.number().positive().max(120).optional().describe('For wait_for: seconds to wait before giving up (default 10, max 120)'),
 			}).strict(),
 			// Note: No outputSchema because this tool returns varying content types including images
 			annotations: {
@@ -171,6 +201,7 @@ export function registerComputer(server: McpServer): void {
 		async (args) => {
 			const {
 				action, coordinate, text, start_coordinate: startCoordinate, offset, duration, sequence,
+				app, window, role, index, button, gone, change, timeout,
 			} = args as {
 				action: z.infer<typeof ActionEnum>;
 				coordinate?: [number, number];
@@ -179,7 +210,19 @@ export function registerComputer(server: McpServer): void {
 				offset?: [number, number];
 				duration?: number;
 				sequence?: Sequence;
+				app?: string;
+				window?: string;
+				role?: string;
+				index?: number;
+				button?: ClickButton;
+				gone?: boolean;
+				change?: {region?: number[]};
+				timeout?: number;
 			};
+
+			if (perceptionActions.has(action)) {
+				assertPerceptionSupported();
+			}
 
 			const scale = await getApiToLogicalScale();
 			const space: ScreenSpace = {scale, width: await screen.width(), height: await screen.height()};
@@ -192,6 +235,40 @@ export function registerComputer(server: McpServer): void {
 
 			// Implement system actions using nut-js
 			switch (action) {
+				case 'ui_tree':
+					return {content: [{type: 'text', text: await uiTree({app, window}, space)}]};
+
+				case 'find': {
+					if (!text) {
+						throw new Error('text required for find');
+					}
+
+					return jsonResult(await find(text, role, {app, window}, space));
+				}
+
+				case 'click_text': {
+					if (!text) {
+						throw new Error('text required for click_text');
+					}
+
+					return jsonResult(await clickText({
+						text, role, app, window, button, index,
+					}, space));
+				}
+
+				case 'wait_for':
+					return jsonResult(await waitFor({
+						text, role, app, window, gone, change, timeout: timeout ?? 10,
+					}, space));
+
+				case 'pixel': {
+					if (!scaledCoordinate) {
+						throw new Error('coordinate required for pixel');
+					}
+
+					return jsonResult({coordinate, ...await pixel(scaledCoordinate)});
+				}
+
 				case 'run_sequence': {
 					if (!sequence) {
 						throw new Error('sequence ({tracks: [[step, ...], ...]}) required for run_sequence');

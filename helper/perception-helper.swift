@@ -1,0 +1,484 @@
+// perception-helper: image-free perception for computer-use-mcp on macOS.
+//
+// Built by `npm run build` (scripts/build-helper.sh) into dist/bin/perception-helper. It is a
+// long-lived process: the server writes one JSON request per line on stdin and reads one JSON
+// reply per line on stdout, so each call costs an IPC round trip rather than a process spawn.
+//
+//   request:  {"id": N, "cmd": "...", ...args}
+//   reply:    {"id": N, "result": {...}}  or  {"id": N, "error": "...", "code": "..."}
+//
+// Commands (all coordinates are global logical points, top-left origin, like CGEvent):
+//   preflight                       {"accessibility": Bool, "screen_capture": Bool}
+//   tree {app?, window?, maxDepth, maxNodes} {"walk", "app", "pid", "window": {title, x, y, w, h}|null,
+//                                    "nodes": [{i, p, d, role, sub?, title?, desc?, value?, ph?,
+//                                    en, foc?, x, y, w, h}], "truncated": Bool}
+//                                   Walks the focused window of `app` (or of the frontmost app), or
+//                                   the first whose title contains `window`.
+//   press {walk, i}                 AXPress the node `i` of tree `walk` -> {"pressed": Bool, "err"?: Int}
+//   hittest {walk, i, x, y}         {"ok": Bool, "hit"?: "role \"label\" (App)"}: whether a click at
+//                                   (x, y) lands on node `i` (or inside it), else what covers it
+//   ocr {x, y, w, h, fast?}         {"lines": [{text, conf, x, y, w, h}], "ms_capture", "ms_ocr"}
+//   ocrfind {x, y, w, h, text, fast?} like ocr, but each line containing `text` also gets the
+//                                   box of that substring as {mx, my, mw, mh}
+//   thumb {x, y, w, h, maxw}        grey thumbnail for change detection: {"w", "h", "gray": base64}
+//   pixel {x, y}                    {"hex": "#rrggbb"} in sRGB
+//
+// Errors carry a code: "no_accessibility", "no_screen_capture", "no_app", "no_window", "bad_request",
+// "capture_failed", "stale".
+
+import AppKit
+import ApplicationServices
+import CoreGraphics
+import Foundation
+import ScreenCaptureKit
+import Vision
+
+struct HelperError: Error {
+	let code: String
+	let message: String
+}
+
+let out = FileHandle.standardOutput
+let outLock = NSLock()
+
+func emit(_ object: [String: Any]) {
+	guard let data = try? JSONSerialization.data(withJSONObject: object, options: []) else { return }
+	outLock.lock()
+	out.write(data)
+	out.write(Data([0x0A]))
+	outLock.unlock()
+}
+
+func now() -> Double { ProcessInfo.processInfo.systemUptime * 1000 }
+
+// MARK: - Accessibility
+
+let elementAttributes: [String] = [
+	kAXRoleAttribute, kAXSubroleAttribute, kAXTitleAttribute, kAXDescriptionAttribute,
+	kAXValueAttribute, kAXEnabledAttribute, kAXPositionAttribute,
+	kAXSizeAttribute, kAXChildrenAttribute, kAXPlaceholderValueAttribute as String,
+]
+
+func axString(_ value: AnyObject?) -> String? {
+	guard let value else { return nil }
+	if CFGetTypeID(value) == AXValueGetTypeID() { return nil }
+	if let s = value as? String { return s.isEmpty ? nil : s }
+	if CFGetTypeID(value) == CFBooleanGetTypeID() { return (value as! Bool) ? "1" : "0" }
+	if let n = value as? NSNumber { return n.stringValue }
+	if let a = value as? NSAttributedString { return a.string.isEmpty ? nil : a.string }
+	return nil
+}
+
+func axBool(_ value: AnyObject?) -> Bool? {
+	guard let value, CFGetTypeID(value) == CFBooleanGetTypeID() else { return nil }
+	return value as? Bool
+}
+
+func axPoint(_ value: AnyObject?) -> CGPoint? {
+	guard let value, CFGetTypeID(value) == AXValueGetTypeID() else { return nil }
+	var p = CGPoint.zero
+	return AXValueGetValue(value as! AXValue, .cgPoint, &p) ? p : nil
+}
+
+func axSize(_ value: AnyObject?) -> CGSize? {
+	guard let value, CFGetTypeID(value) == AXValueGetTypeID() else { return nil }
+	var s = CGSize.zero
+	return AXValueGetValue(value as! AXValue, .cgSize, &s) ? s : nil
+}
+
+func copyAttribute(_ element: AXUIElement, _ name: String) -> AnyObject? {
+	var value: AnyObject?
+	return AXUIElementCopyAttributeValue(element, name as CFString, &value) == .success ? value : nil
+}
+
+func requireAccessibility() throws {
+	if !AXIsProcessTrusted() {
+		throw HelperError(code: "no_accessibility", message: "Accessibility permission is not granted")
+	}
+}
+
+/// Chromium browsers and Electron apps build their web accessibility tree only once an assistive
+/// app asks for it: AXEnhancedUserInterface for Chromium (what VoiceOver sets; Chrome 158 returns
+/// kAXErrorNotImplemented but honours it), AXManualAccessibility for Electron. Returns true when this
+/// call switched it on, in which case the web tree takes ~2 s to appear (measured on Chrome 158).
+let chromiumBundles: Set<String> = [
+	"com.google.Chrome", "com.google.Chrome.beta", "com.google.Chrome.dev", "com.google.Chrome.canary",
+	"org.chromium.Chromium", "com.brave.Browser", "com.microsoft.edgemac", "com.vivaldi.Vivaldi",
+	"company.thebrowser.Browser", "com.operasoftware.Opera",
+]
+var webChecked = Set<pid_t>()
+func enableWebAccessibility(_ app: AXUIElement, running: NSRunningApplication?) -> Bool {
+	guard let running, !webChecked.contains(running.processIdentifier) else { return false }
+	webChecked.insert(running.processIdentifier)
+	let chromium = chromiumBundles.contains(running.bundleIdentifier ?? "")
+	let electron = running.bundleURL.map {
+		FileManager.default.fileExists(atPath: $0.appendingPathComponent("Contents/Frameworks/Electron Framework.framework").path)
+	} ?? false
+	if electron {
+		AXUIElementSetAttributeValue(app, "AXManualAccessibility" as CFString, kCFBooleanTrue)
+	}
+
+	if chromium || electron, axBool(copyAttribute(app, "AXEnhancedUserInterface")) == false {
+		AXUIElementSetAttributeValue(app, "AXEnhancedUserInterface" as CFString, kCFBooleanTrue)
+		return true
+	}
+
+	return electron
+}
+
+func findApp(_ name: String?) throws -> (NSRunningApplication?, pid_t) {
+	if let name, !name.isEmpty {
+		let lower = name.lowercased()
+		let apps = NSWorkspace.shared.runningApplications.filter { $0.activationPolicy != .prohibited }
+		let match = apps.first { ($0.localizedName ?? "").lowercased() == lower || ($0.bundleIdentifier ?? "").lowercased() == lower }
+			?? apps.first { ($0.localizedName ?? "").lowercased().hasPrefix(lower) }
+		guard let match else { throw HelperError(code: "no_app", message: "No running app named \"\(name)\"") }
+		return (match, match.processIdentifier)
+	}
+
+	// The app that owns the menu bar. Not AX's focused application, which is a system alert
+	// (UserNotificationCenter) whenever one is up, even though the user is working in another app.
+	if let front = NSWorkspace.shared.frontmostApplication {
+		return (front, front.processIdentifier)
+	}
+
+	let system = AXUIElementCreateSystemWide()
+	var pid: pid_t = 0
+	if let focused = copyAttribute(system, kAXFocusedApplicationAttribute), AXUIElementGetPid(focused as! AXUIElement, &pid) == .success {
+		return (NSRunningApplication(processIdentifier: pid), pid)
+	}
+
+	throw HelperError(code: "no_app", message: "Could not tell which app is frontmost")
+}
+
+/// A real window rather than a popover or promo bubble, which Chrome reports as AXUnknown windows.
+func isDocumentWindow(_ window: AXUIElement) -> Bool {
+	let sub = axString(copyAttribute(window, kAXSubroleAttribute)) ?? ""
+	return ["AXStandardWindow", "AXDialog", "AXSystemDialog", "AXFloatingWindow"].contains(sub)
+}
+
+/// The window to read: the one whose title contains `title`, else the focused window, unless that
+/// is a bubble, in which case the main window or the first standard window.
+func pickWindow(_ app: AXUIElement, appName: String, title: String?) throws -> AXUIElement {
+	let windows = (copyAttribute(app, kAXWindowsAttribute) as? [AXUIElement]) ?? []
+	if let title, !title.isEmpty {
+		let titled = windows.map { ($0, axString(copyAttribute($0, kAXTitleAttribute)) ?? "") }
+		if let hit = titled.first(where: { $0.1.range(of: title, options: [.caseInsensitive, .diacriticInsensitive]) != nil }) {
+			return hit.0
+		}
+
+		let names = titled.map { "\"\($0.1)\"" }.joined(separator: ", ")
+		throw HelperError(code: "no_window", message: "\(appName) has no window titled \"\(title)\"; its windows: \(names.isEmpty ? "none" : names)")
+	}
+
+	let focused = copyAttribute(app, kAXFocusedWindowAttribute).map { $0 as! AXUIElement }
+	if let focused, isDocumentWindow(focused) { return focused }
+	if let main = copyAttribute(app, kAXMainWindowAttribute).map({ $0 as! AXUIElement }), isDocumentWindow(main) { return main }
+	if let standard = windows.first(where: isDocumentWindow) { return standard }
+	if let any = focused ?? windows.first { return any }
+	throw HelperError(code: "no_window", message: "\(appName) has no open window")
+}
+
+var walks: [Int: [AXUIElement]] = [:]
+var walkCounter = 0
+
+func tree(_ req: [String: Any]) throws -> [String: Any] {
+	try requireAccessibility()
+	let (running, pid) = try findApp(req["app"] as? String)
+	let maxDepth = req["maxDepth"] as? Int ?? 40
+	let maxNodes = req["maxNodes"] as? Int ?? 5000
+	let app = AXUIElementCreateApplication(pid)
+	AXUIElementSetMessagingTimeout(app, 1.0)
+	let justEnabled = enableWebAccessibility(app, running: running)
+
+	let appName = running?.localizedName ?? "pid \(pid)"
+	let root = try pickWindow(app, appName: appName, title: req["window"] as? String)
+	let walkOnce: () -> ([[String: Any]], [AXUIElement], Bool, CGRect?) = {
+		var nodes: [[String: Any]] = []
+		var elements: [AXUIElement] = []
+		var truncated = false
+		var windowRect: CGRect?
+		// Iterative DFS so the output is in document order: (element, parent index, depth)
+		var stack: [(AXUIElement, Int, Int)] = [(root, -1, 0)]
+		while let (element, parent, depth) = stack.popLast() {
+			if nodes.count >= maxNodes {
+				truncated = true
+				break
+			}
+
+			var raw: CFArray?
+			guard AXUIElementCopyMultipleAttributeValues(element, elementAttributes as CFArray, AXCopyMultipleAttributeOptions(rawValue: 0), &raw) == .success,
+			      let values = raw as [AnyObject]?, values.count == elementAttributes.count else { continue }
+			let position = axPoint(values[6])
+			let size = axSize(values[7])
+			var rect: CGRect?
+			if let position, let size { rect = CGRect(origin: position, size: size) }
+			if depth == 0 { windowRect = rect }
+
+			// Skip subtrees scrolled out of the window: Finder lists and web pages expose all their rows
+			if depth > 0, let rect, let windowRect, rect.width > 0, rect.height > 0, !rect.intersects(windowRect) {
+				continue
+			}
+
+			let index = nodes.count
+			var node: [String: Any] = ["i": index, "p": parent, "d": depth]
+			node["role"] = axString(values[0]) ?? "AXUnknown"
+			if let v = axString(values[1]) { node["sub"] = v }
+			if let v = axString(values[2]) { node["title"] = v }
+			if let v = axString(values[3]) { node["desc"] = v }
+			if let v = axString(values[4]) { node["value"] = String(v.prefix(500)) }
+			if let v = axString(values[9]) { node["ph"] = v }
+			node["en"] = axBool(values[5]) ?? true
+			if let rect {
+				node["x"] = Double(rect.origin.x)
+				node["y"] = Double(rect.origin.y)
+				node["w"] = Double(rect.width)
+				node["h"] = Double(rect.height)
+			}
+
+			nodes.append(node)
+			elements.append(element)
+			if depth < maxDepth, let children = values[8] as? [AXUIElement] {
+				for child in children.reversed() { stack.append((child, index, depth + 1)) }
+			}
+		}
+
+		return (nodes, elements, truncated, windowRect)
+	}
+
+	var (nodes, elements, truncated, windowRect) = walkOnce()
+	// Just switched web accessibility on: wait (once per app) for the page to show up in the tree
+	let deadline = now() + 4000
+	while justEnabled, now() < deadline, !nodes.contains(where: { ($0["role"] as? String) == "AXWebArea" }) {
+		Thread.sleep(forTimeInterval: 0.2)
+		(nodes, elements, truncated, windowRect) = walkOnce()
+	}
+
+	// Focus comes from the app, not each element's AXFocused: Finder and System Settings report
+	// AXFocused on every sidebar cell
+	if let focused = copyAttribute(app, kAXFocusedUIElementAttribute),
+	   let index = elements.firstIndex(where: { CFEqual($0, focused) }) {
+		nodes[index]["foc"] = true
+	}
+
+	walkCounter += 1
+	walks[walkCounter] = elements
+	walks.removeValue(forKey: walkCounter - 4)
+	var result: [String: Any] = ["walk": walkCounter, "app": appName, "pid": Int(pid), "nodes": nodes, "truncated": truncated]
+	if let windowRect {
+		result["window"] = [
+			"title": axString(copyAttribute(root, kAXTitleAttribute)) ?? "",
+			"x": Double(windowRect.origin.x), "y": Double(windowRect.origin.y),
+			"w": Double(windowRect.width), "h": Double(windowRect.height),
+		]
+	}
+
+	return result
+}
+
+func press(_ req: [String: Any]) throws -> [String: Any] {
+	guard let walk = req["walk"] as? Int, let i = req["i"] as? Int else {
+		throw HelperError(code: "bad_request", message: "press needs walk and i")
+	}
+
+	guard let elements = walks[walk], i >= 0, i < elements.count else {
+		throw HelperError(code: "stale", message: "That element is no longer cached; run find again")
+	}
+
+	let err = AXUIElementPerformAction(elements[i], kAXPressAction as CFString)
+	return err == .success ? ["pressed": true] : ["pressed": false, "err": Int(err.rawValue)]
+}
+
+/// Is node `i` of tree `walk` what a click at (x, y) would land on? True when the element the
+/// system hit-tests there is the node or one of its descendants; otherwise names what covers it.
+func hittest(_ req: [String: Any]) throws -> [String: Any] {
+	guard let walk = req["walk"] as? Int, let i = req["i"] as? Int,
+	      let x = req["x"] as? Double ?? (req["x"] as? Int).map(Double.init),
+	      let y = req["y"] as? Double ?? (req["y"] as? Int).map(Double.init) else {
+		throw HelperError(code: "bad_request", message: "hittest needs walk, i, x, y")
+	}
+
+	guard let elements = walks[walk], i >= 0, i < elements.count else {
+		throw HelperError(code: "stale", message: "That element is no longer cached; run find again")
+	}
+
+	let system = AXUIElementCreateSystemWide()
+	var hit: AXUIElement?
+	guard AXUIElementCopyElementAtPosition(system, Float(x), Float(y), &hit) == .success, let hit else {
+		return ["ok": false, "hit": "nothing"]
+	}
+
+	var cursor: AXUIElement? = hit
+	for _ in 0..<15 {
+		guard let current = cursor else { break }
+		if CFEqual(current, elements[i]) { return ["ok": true] }
+		cursor = copyAttribute(current, kAXParentAttribute).map { $0 as! AXUIElement }
+	}
+
+	var pid: pid_t = 0
+	AXUIElementGetPid(hit, &pid)
+	let role = axString(copyAttribute(hit, kAXRoleAttribute)) ?? "element"
+	let label = axString(copyAttribute(hit, kAXTitleAttribute)) ?? axString(copyAttribute(hit, kAXDescriptionAttribute)) ?? axString(copyAttribute(hit, kAXValueAttribute)) ?? ""
+	let app = NSRunningApplication(processIdentifier: pid)?.localizedName ?? "pid \(pid)"
+	return ["ok": false, "hit": "\(role.replacingOccurrences(of: "AX", with: "").lowercased()) \"\(label.prefix(60))\" (\(app))"]
+}
+
+// MARK: - Screen capture
+
+func requireScreenCapture() throws {
+	if !CGPreflightScreenCaptureAccess() {
+		throw HelperError(code: "no_screen_capture", message: "Screen Recording permission is not granted")
+	}
+}
+
+func rectArg(_ req: [String: Any]) throws -> CGRect {
+	guard let x = req["x"] as? Double ?? (req["x"] as? Int).map(Double.init),
+	      let y = req["y"] as? Double ?? (req["y"] as? Int).map(Double.init),
+	      let w = req["w"] as? Double ?? (req["w"] as? Int).map(Double.init),
+	      let h = req["h"] as? Double ?? (req["h"] as? Int).map(Double.init),
+	      w > 0, h > 0 else {
+		throw HelperError(code: "bad_request", message: "x, y, w, h required")
+	}
+
+	return CGRect(x: x, y: y, width: w, height: h)
+}
+
+func capture(_ rect: CGRect) throws -> CGImage {
+	try requireScreenCapture()
+	let done = DispatchSemaphore(value: 0)
+	var image: CGImage?
+	var failure: Error?
+	SCScreenshotManager.captureImage(in: rect) { img, err in
+		image = img
+		failure = err
+		done.signal()
+	}
+	if done.wait(timeout: .now() + 5) == .timedOut {
+		throw HelperError(code: "capture_failed", message: "Screen capture timed out (a system permission dialog may be waiting)")
+	}
+
+	guard let image else {
+		let message = failure.map { "\($0.localizedDescription)" } ?? "no image"
+		let denied = (failure as NSError?)?.code == SCStreamError.userDeclined.rawValue
+		throw HelperError(code: denied ? "no_screen_capture" : "capture_failed", message: "Screen capture failed: \(message)")
+	}
+
+	return image
+}
+
+/// Draw an image into a bitmap of the given size and colour space, returning its bytes.
+func render(_ image: CGImage, width: Int, height: Int, gray: Bool) -> [UInt8] {
+	let bpp = gray ? 1 : 4
+	var bytes = [UInt8](repeating: 0, count: width * height * bpp)
+	let space = gray ? CGColorSpace(name: CGColorSpace.linearGray)! : CGColorSpace(name: CGColorSpace.sRGB)!
+	let info = gray ? CGImageAlphaInfo.none.rawValue : CGImageAlphaInfo.premultipliedLast.rawValue
+	bytes.withUnsafeMutableBytes { buf in
+		let ctx = CGContext(data: buf.baseAddress, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width * bpp, space: space, bitmapInfo: info)!
+		ctx.interpolationQuality = .medium
+		ctx.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
+	}
+	return bytes
+}
+
+func thumb(_ req: [String: Any]) throws -> [String: Any] {
+	let rect = try rectArg(req)
+	let maxw = req["maxw"] as? Int ?? 400
+	let image = try capture(rect)
+	let scale = min(1.0, Double(maxw) / Double(image.width))
+	let w = max(1, Int(Double(image.width) * scale))
+	let h = max(1, Int(Double(image.height) * scale))
+	let bytes = render(image, width: w, height: h, gray: true)
+	return ["w": w, "h": h, "gray": Data(bytes).base64EncodedString()]
+}
+
+func pixel(_ req: [String: Any]) throws -> [String: Any] {
+	guard let x = req["x"] as? Double ?? (req["x"] as? Int).map(Double.init),
+	      let y = req["y"] as? Double ?? (req["y"] as? Int).map(Double.init) else {
+		throw HelperError(code: "bad_request", message: "x, y required")
+	}
+
+	let image = try capture(CGRect(x: floor(x), y: floor(y), width: 1, height: 1))
+	let bytes = render(image, width: 1, height: 1, gray: false)
+	return ["hex": String(format: "#%02x%02x%02x", bytes[0], bytes[1], bytes[2])]
+}
+
+// MARK: - OCR
+
+func ocr(_ req: [String: Any], query: String?) throws -> [String: Any] {
+	let rect = try rectArg(req)
+	let t0 = now()
+	let image = try capture(rect)
+	let t1 = now()
+	let request = VNRecognizeTextRequest()
+	request.recognitionLevel = (req["fast"] as? Bool ?? false) ? .fast : .accurate
+	request.usesLanguageCorrection = true
+	try VNImageRequestHandler(cgImage: image, options: [:]).perform([request])
+	let t2 = now()
+
+	// Vision boxes are normalized with a bottom-left origin; convert to global top-left points
+	func toGlobal(_ box: CGRect) -> [String: Double] {
+		[
+			"x": Double(rect.minX + (box.minX * rect.width)),
+			"y": Double(rect.minY + ((1 - box.maxY) * rect.height)),
+			"w": Double(box.width * rect.width),
+			"h": Double(box.height * rect.height),
+		]
+	}
+
+	var lines: [[String: Any]] = []
+	for observation in request.results ?? [] {
+		guard let candidate = observation.topCandidates(1).first else { continue }
+		var line: [String: Any] = ["text": candidate.string, "conf": Double(candidate.confidence)]
+		for (k, v) in toGlobal(observation.boundingBox) { line[k] = v }
+		if let query, !query.isEmpty,
+		   let range = candidate.string.range(of: query, options: [.caseInsensitive, .diacriticInsensitive]),
+		   let box = try? candidate.boundingBox(for: range) {
+			for (k, v) in toGlobal(box.boundingBox) { line["m" + k] = v }
+		}
+
+		lines.append(line)
+	}
+
+	return ["lines": lines, "ms_capture": t1 - t0, "ms_ocr": t2 - t1]
+}
+
+// MARK: - Main loop
+
+func handle(_ req: [String: Any]) throws -> [String: Any] {
+	switch req["cmd"] as? String ?? "" {
+	case "preflight":
+		return ["accessibility": AXIsProcessTrusted(), "screen_capture": CGPreflightScreenCaptureAccess()]
+	case "tree": return try tree(req)
+	case "press": return try press(req)
+	case "hittest": return try hittest(req)
+	case "ocr": return try ocr(req, query: nil)
+	case "ocrfind": return try ocr(req, query: req["text"] as? String)
+	case "thumb": return try thumb(req)
+	case "pixel": return try pixel(req)
+	default: throw HelperError(code: "bad_request", message: "Unknown command \(req["cmd"] ?? "nil")")
+	}
+}
+
+let worker = Thread {
+	while let line = readLine(strippingNewline: true) {
+		guard let data = line.data(using: .utf8),
+		      let req = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else {
+			emit(["id": -1, "error": "Malformed request", "code": "bad_request"])
+			continue
+		}
+
+		let id = req["id"] ?? -1
+		do {
+			emit(["id": id, "result": try handle(req)])
+		} catch let error as HelperError {
+			emit(["id": id, "error": error.message, "code": error.code])
+		} catch {
+			emit(["id": id, "error": "\(error)", "code": "failed"])
+		}
+	}
+	exit(0)
+}
+worker.stackSize = 8 << 20
+worker.start()
+// The main run loop keeps NSWorkspace's app list current and services ScreenCaptureKit callbacks
+RunLoop.main.run()
