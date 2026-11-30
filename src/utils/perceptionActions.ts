@@ -1,7 +1,7 @@
 import {mouse, Point, Button} from '@nut-tree-fork/nut-js';
 import {helperCall} from './perceptionHelper.js';
 import {
-	changedPixels, changeMinPixels, findInOcr, findInTree, formatTree, intersect, pickMatch,
+	changedPixels, changeMinPixels, findInOcr, findInTree, formatTree, intersect, mergeOcrFallback, pickMatch, wantsOcrFallback,
 	pressTarget, regionToLogical, thumbWidth, toScreenshotBox, type AxNode, type Match, type OcrLine, type Rect,
 } from './perception.js';
 import type {ScreenSpace} from './scaling.js';
@@ -52,7 +52,8 @@ export async function uiTree(target: Target, space: ScreenSpace): Promise<string
 export type FindResult = {matches: Match[]; tree: Tree; ms: number; searched: ('ax' | 'ocr')[]};
 
 /**
- * Search the Accessibility tree, then on-screen text (OCR) over the window if AX found nothing.
+ * Search the Accessibility tree, then on-screen text (OCR) over the window if AX found nothing or
+ * only partial matches (an exact OCR match then ranks first, see mergeOcrFallback).
  * `ocr: false` skips the fallback, for polling loops that run OCR less often than they read the tree.
  */
 export async function findText(text: string, role: string | undefined, target: Target, space: ScreenSpace, ocr = true): Promise<FindResult> {
@@ -60,7 +61,7 @@ export async function findText(text: string, role: string | undefined, target: T
 	const screen = screenRect(space);
 	const tree = await getTree(target);
 	const matches = findInTree(tree.nodes, text, screen, role);
-	if (matches.length > 0 || role || !ocr) {
+	if (!wantsOcrFallback(matches) || role || !ocr) {
 		// OCR has no roles, so a role-filtered search stops at the tree
 		return {
 			matches, tree, ms: ms(t0), searched: ['ax'],
@@ -70,7 +71,7 @@ export async function findText(text: string, role: string | undefined, target: T
 	const region = (tree.window && intersect(tree.window, screen)) ?? screen;
 	const recognised = await helperCall<{lines: OcrLine[]}>('ocrfind', {...region, text}, 120_000);
 	return {
-		matches: findInOcr(recognised.lines, text), tree, ms: ms(t0), searched: ['ax', 'ocr'],
+		matches: mergeOcrFallback(matches, findInOcr(recognised.lines, text)), tree, ms: ms(t0), searched: ['ax', 'ocr'],
 	};
 }
 

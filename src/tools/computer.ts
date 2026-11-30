@@ -142,7 +142,7 @@ const actionDescription = `The action to perform. The available actions are:
 * get_screenshot: Take a screenshot of the screen.
 * run_sequence: Play a timed choreography of inputs in one call, with millisecond timing and no screenshots in between (see sequence).
 * ui_tree (macOS): Text outline of the frontmost window (or app) from the Accessibility API: role, label, value, state, and each element's centre and size in screenshot pixels. A few KB; no image.
-* find (macOS): Locate text (plus optional role, app, window). Searches the Accessibility tree, then on-screen text via OCR. Returns matches (best first) with source "ax"/"ocr", centre, box, confidence; an empty list if nothing matches.
+* find (macOS): Locate text (plus optional role, app, window). Searches the Accessibility tree, then on-screen text via OCR (also when the tree has only partial matches, e.g. an open context menu, which isn't in the tree). Returns matches (best first) with source "ax"/"ocr", centre, box, confidence; an empty list if nothing matches.
 * click_text (macOS): find, then click the best match's centre with the mouse (button, index optional). If something covers it, a button/link/checkbox is pressed through Accessibility instead. Errors listing the candidates if several match equally and no index is given.
 * wait_for (macOS): Poll locally until text appears (or with gone: true, disappears), or until change: {region?} sees the pixels change, up to timeout seconds. Returns how long it took; errors on timeout.
 * pixel (macOS): Colour at coordinate as "#rrggbb".
