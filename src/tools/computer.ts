@@ -29,6 +29,7 @@ import {
 	runScript, scriptSchema, validateScript, type ResolvedStep, type ScriptDeps, type ScriptResult,
 } from '../utils/script.js';
 import {assertPerceptionSupported} from '../utils/perceptionHelper.js';
+import {fillParams, MemoryStore} from '../utils/memory.js';
 import {overlay, overlaySettings} from '../utils/overlay.js';
 import {Presenter} from '../utils/presenter.js';
 import {
@@ -199,7 +200,7 @@ const coordinateSchema = z
 	.length(2)
 	.describe('(x, y): The x (pixels from the left edge) and y (pixels from the top edge) coordinates');
 
-export function registerComputer(server: McpServer): void {
+export function registerComputer(server: McpServer, memory = new MemoryStore()): void {
 	// With the overlay on by default, start its helper now, so the first call's events aren't lost to its start-up
 	if (overlaySettings({}).show) {
 		overlay.ensure();
@@ -219,6 +220,8 @@ export function registerComputer(server: McpServer): void {
 				duration: z.number().positive().max(10).optional().describe('Seconds, for hold_key and wait'),
 				sequence: sequenceSchema.optional().describe(sequenceDescription),
 				script: scriptSchema.optional().describe(scriptDescription),
+				workflow: z.string().optional().describe('For run_script: run a saved workflow (see the memory tool) instead of script'),
+				params: z.record(z.string(), z.string()).optional().describe('For run_script with workflow: values for its {{placeholders}}'),
 				on_fail_screenshot: z.boolean().optional().describe('For run_script: if it fails, also return a small screenshot'),
 				app: z.string().optional().describe('For ui_tree, find, click_text, wait_for, focus_app: app name (e.g. "Google Chrome", "Finder", "Roblox Studio") to look in instead of the frontmost app'),
 				window: z.string().optional().describe('For ui_tree, find, click_text, wait_for: read the window whose title contains this, instead of the focused one'),
@@ -244,7 +247,7 @@ export function registerComputer(server: McpServer): void {
 		},
 		async (args) => {
 			const a = args as ActionArgs & {
-				script?: unknown; on_fail_screenshot?: boolean; show?: boolean; real_mouse_glide?: boolean; goal?: string; note?: string; pace_ms?: number; hold_ms?: number;
+				script?: unknown; workflow?: string; params?: Record<string, string>; on_fail_screenshot?: boolean; show?: boolean; real_mouse_glide?: boolean; goal?: string; note?: string; pace_ms?: number; hold_ms?: number;
 			};
 			const space = await getSpace();
 			const show = new Presenter(overlaySettings(a));
@@ -252,11 +255,21 @@ export function registerComputer(server: McpServer): void {
 			const goal = a.goal?.trim() || undefined;
 			await show.ready();
 			if (a.action === 'run_script') {
-				if (a.script === undefined) {
-					throw new Error('script ([step, ...]) required for run_script');
+				const saved = a.workflow === undefined ? undefined : memory.getWorkflow(a.workflow);
+				if (a.workflow !== undefined && !saved) {
+					throw new Error(`No saved workflow named "${a.workflow}". The memory tool's list action shows what is saved.`);
 				}
 
-				const validated = validateScript(a.script, space);
+				if (saved && a.script !== undefined) {
+					throw new Error('Pass either script or workflow, not both');
+				}
+
+				const script = saved ? fillParams(saved.steps, a.params ?? {}, saved.params) : a.script;
+				if (script === undefined) {
+					throw new Error('script ([step, ...]) or workflow (a saved workflow\'s name) required for run_script');
+				}
+
+				const validated = validateScript(script, space);
 				if (validated.usesPerception) {
 					assertPerceptionSupported();
 				}
@@ -264,7 +277,11 @@ export function registerComputer(server: McpServer): void {
 				const result = await runScript(validated, scriptDeps(space, show, {goal, pace}), {
 					onFailScreenshot: a.on_fail_screenshot, paceMs: pace.paceMs, holdMs: pace.holdMs,
 				});
-				return scriptResultToTool(result);
+				if (saved) {
+					memory.recordRun(saved.name, result.ok);
+				}
+
+				return scriptResultToTool(saved ? {...result, workflow: saved.name} : result);
 			}
 
 			if (a.action === 'run_sequence' && a.sequence) {
@@ -814,7 +831,7 @@ function scriptDeps(space: ScreenSpace, show: Presenter, {goal, pace}: {goal: st
 }
 
 /** The JSON summary first, then any ui_tree text (kept out of the JSON so it reads as plain lines), then the screenshot. */
-function scriptResultToTool(r: ScriptResult): CallToolResult {
+function scriptResultToTool(r: ScriptResult & {workflow?: string}): CallToolResult {
 	const {
 		trees, fail_tree: failTree, fail_screenshot: shot, ...summary
 	} = r;
