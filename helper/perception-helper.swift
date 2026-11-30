@@ -129,13 +129,31 @@ func enableWebAccessibility(_ app: AXUIElement, running: NSRunningApplication?) 
 	return electron
 }
 
+/// How well `query` names an app, best first: 0 its name or bundle id; 1 the same ignoring spaces
+/// and case, or its executable / bundle file name ("RobloxStudio" for "Roblox Studio"); 2 a prefix
+/// of its name. nil if it doesn't name it.
+func appMatchRank(_ query: String, name: String?, bundle: String?, executable: String?) -> Int? {
+	let lower = query.lowercased()
+	let squash = { (s: String?) in (s ?? "").lowercased().filter { !$0.isWhitespace } }
+	if (name ?? "").lowercased() == lower || (bundle ?? "").lowercased() == lower { return 0 }
+	let q = squash(query)
+	if !q.isEmpty && (squash(name) == q || squash(executable) == q) { return 1 }
+	if !lower.isEmpty && (name ?? "").lowercased().hasPrefix(lower) { return 2 }
+	return nil
+}
+
+/// The index of the app `query` names best among (name, bundle id, executable) triples, for the helper's own test command.
+func bestApp(_ query: String, _ apps: [(String?, String?, String?)]) -> Int? {
+	let ranked = apps.enumerated().compactMap { i, a in appMatchRank(query, name: a.0, bundle: a.1, executable: a.2).map { (i, $0) } }
+	return ranked.min { $0.1 < $1.1 }?.0
+}
+
 func findApp(_ name: String?) throws -> (NSRunningApplication?, pid_t) {
 	if let name, !name.isEmpty {
-		let lower = name.lowercased()
 		let apps = NSWorkspace.shared.runningApplications.filter { $0.activationPolicy != .prohibited }
-		let match = apps.first { ($0.localizedName ?? "").lowercased() == lower || ($0.bundleIdentifier ?? "").lowercased() == lower }
-			?? apps.first { ($0.localizedName ?? "").lowercased().hasPrefix(lower) }
-		guard let match else { throw HelperError(code: "no_app", message: "No running app named \"\(name)\"") }
+		let best = bestApp(name, apps.map { ($0.localizedName, $0.bundleIdentifier, $0.executableURL?.lastPathComponent) })
+		guard let best else { throw HelperError(code: "no_app", message: "No running app named \"\(name)\"") }
+		let match = apps[best]
 		return (match, match.processIdentifier)
 	}
 
@@ -499,6 +517,10 @@ func handle(_ req: [String: Any]) throws -> [String: Any] {
 	case "ocrfind": return try ocr(req, query: req["text"] as? String)
 	case "thumb": return try thumb(req)
 	case "pixel": return try pixel(req)
+	case "matchapp":
+		// For the unit tests: which of `apps` ([[name, bundle, executable]]) `text` names
+		let apps = (req["apps"] as? [[Any]] ?? []).map { a in (a.count > 0 ? a[0] as? String : nil, a.count > 1 ? a[1] as? String : nil, a.count > 2 ? a[2] as? String : nil) }
+		return ["index": bestApp(req["text"] as? String ?? "", apps) ?? -1]
 	default: throw HelperError(code: "bad_request", message: "Unknown command \(req["cmd"] ?? "nil")")
 	}
 }
