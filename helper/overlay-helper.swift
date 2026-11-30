@@ -26,6 +26,7 @@
 // The banner, narration and key HUD are laid out over the frontmost app's window (the banner just
 // above it and the narration just below it when there is room, else inside its top and bottom
 // edges), so a recording of that window has them in frame; with no such window, over the screen.
+// A window narrower than the text gets the text centred on it, wider than it but kept on screen.
 
 import AppKit
 import QuartzCore
@@ -45,6 +46,75 @@ func num(_ v: Any?) -> CGFloat? {
 	if let d = v as? Double { return CGFloat(d) }
 	if let i = v as? Int { return CGFloat(i) }
 	return nil
+}
+
+/// Where the banner, narration and HUD go, as pure functions of the screen and the frontmost
+/// app's windows (top-left origin), so `overlay-helper --layout` can check them without a screen.
+enum Layout {
+	/// Text is measured against an area at least this wide, so a small window (Calculator) still gets a readable caption
+	static let minAreaWidth: CGFloat = 720
+	/// Windows smaller than this (tooltips, status items, invisible helpers) don't anchor the overlay
+	static let minWindow: CGFloat = 40
+
+	/// The area to lay out over: the first window (front to back) that is on the usable screen,
+	/// widened to `minAreaWidth` round its centre and kept on screen; with none, the usable screen.
+	static func area(windows: [CGRect], usable: CGRect) -> CGRect {
+		for r in windows {
+			let visible = r.intersection(usable)
+			guard !visible.isNull, visible.width >= minWindow, visible.height >= minWindow else { continue }
+			let width = min(usable.width, max(visible.width, minAreaWidth))
+			let x = min(max(visible.midX - width / 2, usable.minX), usable.maxX - width)
+			return CGRect(x: x, y: visible.minY, width: width, height: visible.height)
+		}
+
+		return usable
+	}
+
+	/// Keep a pill `height` tall whose top is `top` inside the usable screen.
+	static func onScreen(_ top: CGFloat, height: CGFloat, usable: CGRect) -> CGFloat {
+		max(usable.minY, min(top, usable.maxY - height))
+	}
+
+	/// Top of a narration pill: just below the area if there's room above the Dock, else inside its bottom edge.
+	static func captionTop(area a: CGRect, usable: CGRect, height: CGFloat) -> CGFloat {
+		let below = usable.maxY - a.maxY
+		return onScreen(below >= height + 20 ? a.maxY + 10 : a.maxY - height - 18, height: height, usable: usable)
+	}
+
+	/// Top of the goal banner: just above the area if there's room below the menu bar, else inside its top edge.
+	static func goalTop(area a: CGRect, usable: CGRect, height: CGFloat) -> CGFloat {
+		let above = a.minY - usable.minY
+		return onScreen(above >= height + 16 ? a.minY - height - 8 : a.minY + 12, height: height, usable: usable)
+	}
+
+	/// `text` broken into at most `lines` lines no wider than `maxWidth`, joined with newlines, the
+	/// last ending in "…" if it doesn't all fit. The caption layers show these explicit lines: a
+	/// window-hosted CATextLayer drew a long string as one line clipped at both ends, isWrapped or not.
+	static func wrap(_ text: String, font: NSFont, maxWidth: CGFloat, lines: Int) -> String {
+		let attributed = NSAttributedString(string: text, attributes: [.font: font])
+		let setter = CTFramesetterCreateWithAttributedString(attributed)
+		let frame = CTFramesetterCreateFrame(setter, CFRange(location: 0, length: 0),
+		                                     CGPath(rect: CGRect(x: 0, y: 0, width: max(maxWidth, 1), height: 100_000), transform: nil), nil)
+		let ns = text as NSString
+		var out = ((CTFrameGetLines(frame) as? [CTLine]) ?? []).map { line -> String in
+			let r = CTLineGetStringRange(line)
+			return ns.substring(with: NSRange(location: r.location, length: r.length)).trimmingCharacters(in: .whitespacesAndNewlines)
+		}.filter { !$0.isEmpty }
+		guard out.count > lines, lines > 0 else { return out.joined(separator: "\n") }
+
+		out = Array(out.prefix(lines))
+		var last = out[lines - 1]
+		while !last.isEmpty && ((last + "…") as NSString).size(withAttributes: [.font: font]).width > maxWidth {
+			last.removeLast()
+		}
+		out[lines - 1] = last.trimmingCharacters(in: .whitespaces) + "…"
+		return out.joined(separator: "\n")
+	}
+
+	/// Left edge of a pill `width` wide centred over the area, kept on screen.
+	static func left(area a: CGRect, usable: CGRect, width: CGFloat) -> CGFloat {
+		max(usable.minX, min(a.midX - width / 2, usable.maxX - width))
+	}
 }
 
 final class Overlay {
@@ -145,7 +215,9 @@ final class Overlay {
 		captionBack.shadowOffset = .zero
 		style(caption, font: NSFont.systemFont(ofSize: captionFontSize, weight: .semibold), in: captionBack)
 		caption.isWrapped = true
-		caption.truncationMode = .end
+		// No truncation mode: with one set, a wrapped CATextLayer draws only its first line (with "…").
+		// The frame is measured to at most two lines, so longer text is clipped there instead.
+		caption.truncationMode = .none
 		style(stepLabel, font: NSFont.systemFont(ofSize: stepFontSize, weight: .bold), in: captionBack)
 		stepLabel.foregroundColor = accent.cgColor
 		progressTrack.backgroundColor = NSColor(calibratedWhite: 1, alpha: 0.18).cgColor
@@ -167,7 +239,7 @@ final class Overlay {
 		goalBack.shadowOffset = .zero
 		style(goal, font: NSFont.systemFont(ofSize: goalFontSize, weight: .semibold), in: goalBack)
 		goal.isWrapped = true
-		goal.truncationMode = .end
+		goal.truncationMode = .none
 
 		for back in [hudBack, captionBack, goalBack] {
 			back.opacity = 0
@@ -197,8 +269,8 @@ final class Overlay {
 		return CGRect(x: v.minX - screen.frame.minX, y: screen.frame.maxY - v.maxY, width: v.width, height: v.height)
 	}
 
-	/// The frontmost app's front window on this screen (top-left origin), if it is big enough to
-	/// hold the captions; else the usable screen.
+	/// The frontmost app's front window on this screen (top-left origin), widened if it is small
+	/// (see Layout.area); else the usable screen.
 	func area() -> CGRect {
 		let screenRect = usable
 		guard let pid = NSWorkspace.shared.frontmostApplication?.processIdentifier,
@@ -206,15 +278,12 @@ final class Overlay {
 			return screenRect
 		}
 
-		for w in list {
+		let windows = list.compactMap { w -> CGRect? in
 			guard (w[kCGWindowOwnerPID as String] as? Int32) == pid, (w[kCGWindowLayer as String] as? Int) == 0,
-			      let bounds = w[kCGWindowBounds as String] as? NSDictionary,
-			      let r = CGRect(dictionaryRepresentation: bounds as CFDictionary) else { continue }
-			let visible = r.intersection(screenRect)
-			if visible.width >= 480 && visible.height >= 320 { return visible }
+			      let bounds = w[kCGWindowBounds as String] as? NSDictionary else { return nil }
+			return CGRect(dictionaryRepresentation: bounds as CFDictionary)
 		}
-
-		return screenRect
+		return Layout.area(windows: windows, usable: screenRect)
 	}
 
 	/// The size `text` takes in `font`, wrapped at `maxWidth`, at most `lines` lines.
@@ -367,15 +436,14 @@ final class Overlay {
 		let bottom = (captionBack.opacity > 0 ? captionTop : nil) ?? (captionY(in: a, height: 120) )
 		CATransaction.begin()
 		CATransaction.setDisableActions(true)
-		hudBack.frame = CGRect(x: a.midX - width / 2, y: bottom - height - 12, width: width, height: height)
+		hudBack.frame = CGRect(x: Layout.left(area: a, usable: usable, width: width), y: Layout.onScreen(bottom - height - 12, height: height, usable: usable), width: width, height: height)
 		hud.frame = CGRect(x: 14, y: 7, width: width - 28, height: height - 14)
 		CATransaction.commit()
 	}
 
 	/// Top of a narration pill `height` tall: just below the area if there's room above the Dock, else inside its bottom edge.
 	func captionY(in a: CGRect, height: CGFloat) -> CGFloat {
-		let below = usable.maxY - a.maxY
-		return below >= height + 20 ? a.maxY + 10 : a.maxY - height - 18
+		Layout.captionTop(area: a, usable: usable, height: height)
 	}
 
 	func showHud(_ text: String, hold: Double = 1.1) {
@@ -465,6 +533,7 @@ final class Overlay {
 		let font = NSFont.systemFont(ofSize: captionFontSize, weight: .semibold)
 		let padX: CGFloat = 30
 		let maxText = min(a.width - 40, 1100) - padX * 2
+		let text = Layout.wrap(text, font: font, maxWidth: maxText, lines: 2)
 		let textSize = measure(text, font: font, maxWidth: maxText, lines: 2)
 		let headerHeight: CGFloat = header == nil ? 0 : stepFontSize * 1.3 + 4
 		let barHeight: CGFloat = fraction == nil ? 0 : 6 + 12
@@ -474,7 +543,7 @@ final class Overlay {
 
 		CATransaction.begin()
 		CATransaction.setDisableActions(true)
-		captionBack.frame = CGRect(x: a.midX - width / 2, y: top, width: width, height: height)
+		captionBack.frame = CGRect(x: Layout.left(area: a, usable: usable, width: width), y: top, width: width, height: height)
 		captionBack.borderColor = colour.cgColor
 		stepLabel.string = header ?? ""
 		stepLabel.foregroundColor = colour.cgColor
@@ -512,15 +581,16 @@ final class Overlay {
 		let a = area()
 		let font = NSFont.systemFont(ofSize: goalFontSize, weight: .semibold)
 		let padX: CGFloat = 26
-		let textSize = measure(text, font: font, maxWidth: min(a.width - 40, 1100) - padX * 2, lines: 2)
+		let maxText = min(a.width - 40, 1100) - padX * 2
+		let text = Layout.wrap(text, font: font, maxWidth: maxText, lines: 2)
+		let textSize = measure(text, font: font, maxWidth: maxText, lines: 2)
 		let width = textSize.width + padX * 2
 		let height = textSize.height + 26
 		// Just above the area if there's room below the menu bar, else inside its top edge
-		let above = a.minY - usable.minY
-		let top = above >= height + 16 ? a.minY - height - 8 : a.minY + 12
+		let top = Layout.goalTop(area: a, usable: usable, height: height)
 		CATransaction.begin()
 		CATransaction.setDisableActions(true)
-		goalBack.frame = CGRect(x: a.midX - width / 2, y: top, width: width, height: height)
+		goalBack.frame = CGRect(x: Layout.left(area: a, usable: usable, width: width), y: top, width: width, height: height)
 		goal.string = text
 		goal.frame = CGRect(x: padX, y: 13, width: textSize.width, height: textSize.height)
 		CATransaction.commit()
@@ -573,6 +643,33 @@ final class Overlay {
 			break
 		}
 	}
+}
+
+// `overlay-helper --layout`: read one JSON case per line ({usable: [x, y, w, h], windows: [[x, y, w, h], ...],
+// height, width, text?, maxWidth?}) and write back where the area, narration, banner and pill's left edge go,
+// and `text` broken into caption lines, then exit. For the unit tests.
+if CommandLine.arguments.dropFirst().first == "--layout" {
+	func rect(_ v: Any?) -> CGRect? {
+		guard let a = v as? [Any], a.count == 4, let x = num(a[0]), let y = num(a[1]), let w = num(a[2]), let h = num(a[3]) else { return nil }
+		return CGRect(x: x, y: y, width: w, height: h)
+	}
+	while let line = readLine(strippingNewline: true) {
+		guard let data = line.data(using: .utf8), let c = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+		      let usable = rect(c["usable"]) else { print("{}"); continue }
+		let windows = (c["windows"] as? [Any] ?? []).compactMap(rect)
+		let height = num(c["height"]) ?? 120, width = num(c["width"]) ?? 600
+		let a = Layout.area(windows: windows, usable: usable)
+		let out: [String: Any] = [
+			"area": [a.minX, a.minY, a.width, a.height].map(Double.init),
+			"captionTop": Double(Layout.captionTop(area: a, usable: usable, height: height)),
+			"goalTop": Double(Layout.goalTop(area: a, usable: usable, height: height)),
+			"left": Double(Layout.left(area: a, usable: usable, width: width)),
+			"wrapped": (c["text"] as? String).map { Layout.wrap($0, font: NSFont.systemFont(ofSize: captionFontSize, weight: .semibold),
+			                                                  maxWidth: num(c["maxWidth"]) ?? 620, lines: 2) } ?? "",
+		]
+		print(String(data: try! JSONSerialization.data(withJSONObject: out, options: [.sortedKeys]), encoding: .utf8)!)
+	}
+	exit(0)
 }
 
 let app = NSApplication.shared
