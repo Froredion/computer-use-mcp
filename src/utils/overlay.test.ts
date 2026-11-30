@@ -1,7 +1,7 @@
 import {describe, it, expect} from 'vitest';
 import {Key} from '@nut-tree-fork/nut-js';
 import {
-	actionLabel, defaultGlideMs, glideDuration, keyGlyph, keyLabel, overlaySettings, sequenceOverlay, stepCaption, typedLabel,
+	defaultGlideMs, glideDuration, keyGlyph, keyLabel, overlaySettings, sequenceOverlay, typedLabel,
 } from './overlay.js';
 import {compileSequence, sequenceSchema, type Sequence} from './sequence.js';
 
@@ -66,27 +66,6 @@ describe('typedLabel', () => {
 	it('shows line breaks and tabs, drops other control characters', () => {
 		expect(typedLabel('https://example.com\n')).toBe('https://example.com↩');
 		expect(typedLabel('a\tb\r\nc\u0007')).toBe('a⇥b↩c');
-	});
-});
-
-describe('actionLabel and stepCaption', () => {
-	it('describes steps briefly', () => {
-		expect(stepCaption(2, 7, {action: 'click_text', text: 'Learn more'})).toBe('3/7 click_text "Learn more"');
-		expect(actionLabel({action: 'key', text: 'cmd+l'})).toBe('key ⌘L');
-		expect(actionLabel({action: 'hold_key', text: 'w', duration: 2})).toBe('hold_key W 2s');
-		expect(actionLabel({action: 'type', text: 'https://example.com\n'})).toBe('type "https://example.com↩"');
-		expect(actionLabel({action: 'left_click', coordinate: [640, 300]})).toBe('left_click (640, 300)');
-		expect(actionLabel({action: 'left_click', coordinate: '$link'})).toBe('left_click $link');
-		expect(actionLabel({action: 'wait_for', text: 'Loading', gone: true})).toBe('wait_for "Loading" gone');
-		expect(actionLabel({action: 'wait_for', change: {}})).toBe('wait_for change');
-		expect(actionLabel({action: 'wait', duration: 0.5})).toBe('wait 0.5s');
-		expect(actionLabel({action: 'ui_tree'})).toBe('ui_tree');
-	});
-
-	it('shortens long text', () => {
-		const label = actionLabel({action: 'type', text: 'x'.repeat(100)});
-		expect(label.length).toBeLessThan(50);
-		expect(label).toContain('…');
 	});
 });
 

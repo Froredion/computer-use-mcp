@@ -28,10 +28,11 @@ import {
 	runScript, scriptSchema, validateScript, type ResolvedStep, type ScriptDeps, type ScriptResult,
 } from '../utils/script.js';
 import {assertPerceptionSupported} from '../utils/perceptionHelper.js';
-import {
-	actionLabel, overlay, overlaySettings, stepCaption,
-} from '../utils/overlay.js';
+import {overlay, overlaySettings} from '../utils/overlay.js';
 import {Presenter} from '../utils/presenter.js';
+import {
+	demoPaceMs, defaultHoldMs, maxHoldMs, maxPaceMs, narrate, outcomeCaption, paceSettings, plainError, type PaceSettings,
+} from '../utils/narration.js';
 
 // Configure nut-js
 mouse.config.autoDelayMs = 100;
@@ -157,10 +158,10 @@ Steps: any single action above except get_screenshot, run_sequence and run_scrip
 * key_down / key_up (text): hold a key or combo across later steps, e.g. cmd while clicking several items.
 * sequence (tracks): an embedded run_sequence, same tracks and timing.
 * assert: check now, without waiting, and fail the script if false: text (with gone: true to require it absent; role/app/window optional), or pixel: {coordinate, color "#rrggbb", tolerance? (per channel, default 8)}.
-Any step may have optional: true (a failure is noted and the script carries on) and timeout (seconds; for wait_for how long to wait, default 10; otherwise a cap on the step). save_as: "name" on find, click_text, wait_for or get_cursor_position keeps the best match's centre for a later coordinate "$name" (a find with save_as fails if nothing matches); on pixel it keeps the colour, for assert pixel.color "$name".
+Any step may have note: a short plain-language sentence shown on the overlay while it runs (see below), optional: true (a failure is noted and the script carries on) and timeout (seconds; for wait_for how long to wait, default 10; otherwise a cap on the step). save_as: "name" on find, click_text, wait_for or get_cursor_position keeps the best match's centre for a later coordinate "$name" (a find with save_as fails if nothing matches); on pixel it keeps the colour, for assert pixel.color "$name".
 The whole script is checked before anything runs (max 200 steps, 120 s). It stops at the first failing step that isn't optional and returns failed_step, error and the frontmost window's ui_tree, so you can fix it in one more call (on_fail_screenshot: true adds a small screenshot). Keys and the mouse button it left held are released. On success it returns each step's time and the data of steps that return some (find matches with their value, e.g. a text field's contents; pixel colours; ui_tree text).
 Example, open a page and follow a link:
-[{"action": "key", "text": "cmd+l"}, {"action": "type", "text": "example.com\\n"}, {"action": "wait_for", "text": "Learn more", "role": "link", "timeout": 15}, {"action": "click_text", "text": "Learn more", "role": "link"}, {"action": "wait_for", "text": "Example Domains"}, {"action": "find", "text": "Address and search bar", "role": "textfield"}]`;
+[{"action": "key", "text": "cmd+l"}, {"action": "type", "text": "info.cern.ch\\n"}, {"action": "wait_for", "text": "Browse the first website", "role": "link", "timeout": 15}, {"action": "click_text", "text": "Browse the first website", "role": "link"}, {"action": "wait_for", "text": "World Wide Web"}, {"action": "find", "text": "Address and search bar", "role": "textfield"}]`;
 
 const toolDescription = `Use a mouse and keyboard to interact with a computer, and take screenshots.
 * This is an interface to a desktop GUI. You do not have access to a terminal or applications menu. You must click on desktop icons to start applications.
@@ -187,7 +188,8 @@ Doing a whole job in one call:
 * When you can predict the steps of a job, send them all as one run_script instead of one call per step: each call costs you seconds of round trip, while a script runs its steps in milliseconds each and stops with the reason and a ui_tree if anything goes wrong.
 
 Showing a person what you do (macOS):
-* show: true on any call draws an on-screen overlay for people watching or recording: a pink agent cursor that glides to each target before the click (~0.2 s per mouse action), click ripples, the keys and text being typed, and run_script's current step. It never appears in what ui_tree, find, wait_for or pixel read. real_mouse_glide: true moves the real pointer smoothly instead of jumping. Leave both off unless asked; the server may also have them on by default.`;
+* show: true on any call draws an on-screen overlay for people watching or recording: a pink agent cursor that glides to each target before the click (~0.2 s per mouse action), click ripples, the keys and text being typed, and a plain-language caption of each step with its progress ("Step 4 of 5"). It never appears in what ui_tree, find, wait_for or pixel read. real_mouse_glide: true moves the real pointer smoothly instead of jumping. Leave both off unless asked; the server may also have them on by default.
+* When recording or demoing to a person, make it followable: pass show: true; a goal on run_script or run_sequence (one plain sentence, e.g. "open info.cern.ch and follow its 'Browse the first website' link"), shown as a banner for the whole run and as "Done: <goal>" at the end; a note on each step whose purpose isn't obvious from the action (e.g. "Clicking 'Browse the first website' to open the very first web page"); steps without one get a generated sentence ("Pressing ⌘L to jump to the address bar"); and pace_ms: ${demoPaceMs}, which pauses after each step so the caption can be read and holds the start and the result for ${defaultHoldMs} ms (hold_ms). The pauses don't count toward any timeout.`;
 
 const coordinateSchema = z
 	.array(z.number())
@@ -227,6 +229,10 @@ export function registerComputer(server: McpServer): void {
 				timeout: z.number().positive().max(120).optional().describe('For wait_for: seconds to wait before giving up (default 10, max 120)'),
 				show: z.boolean().optional().describe('Show what this call does on screen for people watching or recording (macOS): agent cursor, click ripples, key HUD, step captions. Adds a ~0.2 s glide before each mouse action. Default: the server\'s COMPUTER_USE_MCP_OVERLAY setting (off unless set)'),
 				real_mouse_glide: z.boolean().optional().describe('Move the real pointer smoothly to each target instead of jumping. Default: COMPUTER_USE_MCP_GLIDE (off unless set)'),
+				goal: z.string().max(200).optional().describe('For run_script and run_sequence, with the overlay on: what the whole run is for, in one plain sentence. Shown as a banner at the top for the whole run, then as "Done: <goal>"'),
+				note: z.string().max(200).optional().describe('With the overlay on: a plain-language caption for this action or run_sequence, instead of the generated one'),
+				pace_ms: z.number().min(0).max(maxPaceMs).optional().describe(`Demo pace: pause this long after each step (or after a single action) so a person can read the caption; ${demoPaceMs} suits recordings. Pauses don't count toward timeouts. Default: COMPUTER_USE_MCP_PACE_MS (off unless set)`),
+				hold_ms: z.number().min(0).max(maxHoldMs).optional().describe(`For run_script and run_sequence: hold the start (goal and starting screen) and the end (the result) this long. Default: COMPUTER_USE_MCP_HOLD_MS, else ${defaultHoldMs} when pace_ms is set, else 0`),
 			}).strict(),
 			// Note: No outputSchema because this tool returns varying content types including images
 			annotations: {
@@ -234,9 +240,13 @@ export function registerComputer(server: McpServer): void {
 			},
 		},
 		async (args) => {
-			const a = args as ActionArgs & {script?: unknown; on_fail_screenshot?: boolean; show?: boolean; real_mouse_glide?: boolean};
+			const a = args as ActionArgs & {
+				script?: unknown; on_fail_screenshot?: boolean; show?: boolean; real_mouse_glide?: boolean; goal?: string; note?: string; pace_ms?: number; hold_ms?: number;
+			};
 			const space = await getSpace();
 			const show = new Presenter(overlaySettings(a));
+			const pace = paceSettings(a);
+			const goal = a.goal?.trim() || undefined;
 			await show.ready();
 			if (a.action === 'run_script') {
 				if (a.script === undefined) {
@@ -248,16 +258,28 @@ export function registerComputer(server: McpServer): void {
 					assertPerceptionSupported();
 				}
 
-				const result = await runScript(validated, scriptDeps(space, show), {onFailScreenshot: a.on_fail_screenshot});
-				show.caption(result.ok ? `✓ done, ${validated.steps.length} steps` : `✗ step ${(result.failed_step ?? 0) + 1} failed`, 2);
+				const result = await runScript(validated, scriptDeps(space, show, {goal, pace}), {
+					onFailScreenshot: a.on_fail_screenshot, paceMs: pace.paceMs, holdMs: pace.holdMs,
+				});
 				return scriptResultToTool(result);
 			}
 
-			if (a.action !== 'get_screenshot' && a.action !== 'get_cursor_position') {
-				show.caption(actionLabel(a), 1.5);
+			if (a.action === 'run_sequence' && a.sequence) {
+				return runSequenceShown(a, space, show, {goal, pace});
 			}
 
-			return performAction(a, space, show);
+			if (a.action === 'get_screenshot' || a.action === 'get_cursor_position') {
+				return performAction(a, space, show);
+			}
+
+			if (goal) {
+				show.goal(`Goal: ${goal}`, 2 + (pace.paceMs / 1000));
+			}
+
+			show.caption(narrate(a), {ttl: 1.5 + (pace.paceMs / 1000)});
+			const result = await performAction(a, space, show);
+			await sleep(pace.paceMs);
+			return result;
 		},
 	);
 }
@@ -715,8 +737,47 @@ async function playShown(compiled: ReturnType<typeof compileSequence>, show: Pre
 	}
 }
 
-/** The real actions behind run_script. */
-function scriptDeps(space: ScreenSpace, show: Presenter): ScriptDeps {
+const sleep = async (ms: number) => new Promise<void>((resolve) => {
+	setTimeout(resolve, ms);
+});
+
+/** How long the outcome caption and goal banner stay after a run: the end hold, then a moment to fade. */
+const outcomeTtl = (pace: PaceSettings) => (pace.holdMs / 1000) + 2.5;
+
+/** run_sequence with its goal banner, caption, holds and outcome on the overlay. */
+async function runSequenceShown(
+	a: ActionArgs & {note?: string},
+	space: ScreenSpace,
+	show: Presenter,
+	{goal, pace}: {goal: string | undefined; pace: PaceSettings},
+): Promise<CallToolResult> {
+	// Validate the whole sequence before showing or sending anything
+	const compiled = compileSequence(a.sequence!, space);
+	if (goal) {
+		show.goal(`Goal: ${goal}`);
+	}
+
+	show.caption(narrate({action: 'run_sequence', note: a.note, tracks: a.sequence!.tracks}, compiled.durationMs));
+	await sleep(pace.holdMs);
+	try {
+		const result = jsonResult(await playShown(compiled, show));
+		show.caption(goal ? `Done: ${goal}` : 'Done', {tone: 'done', ttl: outcomeTtl(pace)});
+		return result;
+	} catch (error) {
+		show.caption(`Stopped: ${plainError((error as Error).message)}`, {tone: 'failed', ttl: outcomeTtl(pace)});
+		throw error;
+	} finally {
+		if (goal) {
+			show.goal(`Goal: ${goal}`, outcomeTtl(pace));
+		}
+
+		await sleep(pace.holdMs);
+	}
+}
+
+/** The real actions behind run_script. `goal` and `pace` are for the overlay's narration. */
+function scriptDeps(space: ScreenSpace, show: Presenter, {goal, pace}: {goal: string | undefined; pace: PaceSettings}): ScriptDeps {
+	let steps = 0;
 	return {
 		async act(step: ResolvedStep) {
 			if (step.action === 'key_down' || step.action === 'key_up') {
@@ -760,8 +821,25 @@ function scriptDeps(space: ScreenSpace, show: Presenter): ScriptDeps {
 			return uiTree({}, space);
 		},
 		screenshot: smallScreenshot,
+		onStart(total) {
+			steps = total;
+			if (goal) {
+				show.goal(`Goal: ${goal}`);
+			}
+
+			if (pace.holdMs > 0) {
+				show.caption(`Starting: ${total} ${total === 1 ? 'step' : 'steps'}`);
+			}
+		},
 		onStep(i, total, step) {
-			show.caption(stepCaption(i, total, step));
+			const sequenceMs = step.action === 'sequence' ? compileSequence({tracks: step.tracks!}, space).durationMs : undefined;
+			show.caption(narrate(step, sequenceMs), {progress: {i, total}});
+		},
+		onEnd(result) {
+			show.caption(outcomeCaption(result, goal, steps), {tone: result.ok ? 'done' : 'failed', ttl: outcomeTtl(pace)});
+			if (goal) {
+				show.goal(`Goal: ${goal}`, outcomeTtl(pace));
+			}
 		},
 		now: () => performance.now(),
 	};
