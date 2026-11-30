@@ -1,7 +1,7 @@
 import {mouse, Point, Button} from '@nut-tree-fork/nut-js';
 import {helperCall} from './perceptionHelper.js';
 import {
-	changedPixels, changeMinPixels, findInOcr, findInTree, formatTree, intersect, mergeOcrFallback, pickMatch, wantsOcrFallback,
+	changedPixels, changeMinPixels, clickPoint, findInOcr, findInTree, formatTree, intersect, mergeOcrFallback, pickMatch, wantsOcrFallback,
 	pressTarget, regionToLogical, thumbWidth, toScreenshotBox, type AxNode, type Match, type OcrLine, type Rect,
 } from './perception.js';
 import type {ScreenSpace} from './scaling.js';
@@ -122,7 +122,9 @@ export type ClickButton = 'left' | 'right' | 'middle' | 'double';
 export type BeforeClick = (target: {x: number; y: number; rect: Rect; method: 'mouse' | 'AXPress'}) => Promise<void>;
 
 export async function clickText(
-	opts: Target & {text: string; role?: string | undefined; button?: ClickButton | undefined; index?: number | undefined},
+	opts: Target & {
+		text: string; role?: string | undefined; button?: ClickButton | undefined; index?: number | undefined; offset?: [number, number] | undefined;
+	},
 	space: ScreenSpace,
 	beforeClick?: BeforeClick,
 ) {
@@ -130,9 +132,9 @@ export async function clickText(
 	const r = await findText(opts.text, opts.role, opts, space);
 	const target = pickMatch(r.matches, opts.text, opts.index, candidateLine(space.scale));
 	const button = opts.button ?? 'left';
-	const cx = Math.round(target.rect.x + (target.rect.w / 2));
-	const cy = Math.round(target.rect.y + (target.rect.h / 2));
-	if (target.source === 'ax' && target.node !== undefined) {
+	const {x: cx, y: cy} = clickPoint(target.rect, opts.offset);
+	// With an offset the click is meant to land beside the match, so there's nothing to hit-test
+	if (target.source === 'ax' && target.node !== undefined && !opts.offset) {
 		const hit = await helperCall<{ok: boolean; hit?: string}>('hittest', {
 			walk: r.tree.walk, i: target.node, x: cx, y: cy,
 		});
