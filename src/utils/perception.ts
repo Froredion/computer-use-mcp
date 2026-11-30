@@ -166,7 +166,10 @@ function nodeRect(n: AxNode): Rect | undefined {
 
 /** The texts a node can be found by, most specific first. */
 function nodeTexts(n: AxNode): string[] {
-	return [n.title, n.desc, n.value, n.ph].filter((t): t is string => t !== undefined && t.trim() !== '' && t !== '0' && t !== '1');
+	// A value of "0"/"1" is usually a checkbox or toggle state, not text anyone would search for; but
+	// a title or description of "0"/"1" is a real label (Calculator's digit buttons), so keep those.
+	const value = n.value === '0' || n.value === '1' ? undefined : n.value;
+	return [n.title, n.desc, value, n.ph].filter((t): t is string => t !== undefined && t.trim() !== '');
 }
 
 function centreInside(r: Rect, bounds: Rect): boolean {
