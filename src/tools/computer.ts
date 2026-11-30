@@ -21,6 +21,7 @@ import {
 	compileSequence, playWithNut, sequenceSchema, type Sequence,
 } from '../utils/sequence.js';
 import {playOnMac} from '../utils/sequenceMac.js';
+import {playOnWindows, winNativeInput} from '../utils/sequenceWin.js';
 import {
 	clickText, find, findText, focusApp, pixel, uiTree, waitFor, type ClickButton,
 } from '../utils/perceptionActions.js';
@@ -523,6 +524,12 @@ async function performAction(args: ActionArgs, space: ScreenSpace, show: Present
 
 			const keys = toKeys(text);
 			show.key(text, ` held ${duration}s`);
+			if (winNativeInput()) {
+				// By scan code, which games read, and released by the player even if something fails
+				await playOnWindows(compileSequence({tracks: [[{action: 'hold_key', text, duration}]]}, space));
+				return jsonResult({ok: true});
+			}
+
 			await keyboard.pressKey(...keys);
 			try {
 				await new Promise((resolve) => {
@@ -733,10 +740,11 @@ function dragMs(from: {x: number; y: number}, to: {x: number; y: number}): numbe
 /** Play a compiled sequence, with the overlay showing its moves, clicks and keys as they happen. */
 async function playShown(compiled: ReturnType<typeof compileSequence>, show: Presenter) {
 	const nativeMac = process.platform === 'darwin' && !process.env.COMPUTER_USE_MCP_NO_NATIVE_INPUT;
+	const nativeWin = winNativeInput();
 	// osascript takes a moment to start before its first event
 	const cancel = await show.sequence(compiled, nativeMac ? 100 : 0);
 	try {
-		return await (nativeMac ? playOnMac(compiled) : playWithNut(compiled));
+		return await (nativeMac ? playOnMac(compiled) : (nativeWin ? playOnWindows(compiled) : playWithNut(compiled)));
 	} finally {
 		cancel();
 	}

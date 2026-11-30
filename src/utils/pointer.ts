@@ -1,6 +1,7 @@
 import {mouse, Point, Button} from '@nut-tree-fork/nut-js';
 import {execFileSync} from 'node:child_process';
 import {join} from 'node:path';
+import {playWinEvents, winNativeInput, type WinEvent} from './sequenceWin.js';
 
 export type DragButton = 'left' | 'right' | 'middle';
 export type XY = {x: number; y: number};
@@ -136,6 +137,21 @@ export async function drag(button: DragButton, from: XY, to: XY): Promise<void> 
 		return;
 	}
 
+	if (winNativeInput()) {
+		// Relative motion with real deltas, so a 3D viewport's camera turns (see sequenceWin.ts)
+		const steps = path.length;
+		const down = 30;
+		const events: WinEvent[] = [[0, 'm', 0, from.x, from.y, 0], [1, 'm', 0, from.x, from.y, 1], [down, 'b', button, true, 1], [down + holdMs, 'm', 1, to.x, to.y, 0]];
+		for (let i = 1; i <= steps; i++) {
+			events.push([down + holdMs + (i * stepMs), 'm', 1, to.x, to.y, easeInOut(i / steps)]);
+		}
+
+		const end = down + holdMs + (steps * stepMs) + holdMs;
+		events.push([end, 'b', button, false, 1]);
+		await playWinEvents(events, end, [], [button]);
+		return;
+	}
+
 	await mouse.setPosition(new Point(from.x, from.y));
 	await mouse.pressButton(nutButton[button]);
 	await sleep(holdMs);
@@ -174,6 +190,16 @@ export async function glidePointer(to: XY, ms: number): Promise<void> {
 		}
 
 		runMac(ops);
+		return;
+	}
+
+	if (winNativeInput()) {
+		const events: WinEvent[] = [[0, 'm', 0, to.x, to.y, 0]];
+		for (let i = 1; i <= steps; i++) {
+			events.push([Math.round(i * pause), 'm', 0, to.x, to.y, easeInOut(i / steps)]);
+		}
+
+		await playWinEvents(events, ms);
 		return;
 	}
 
@@ -229,6 +255,13 @@ export async function moveRelative(dx: number, dy: number): Promise<void> {
 		return;
 	}
 
+	if (winNativeInput()) {
+		const events: WinEvent[] = steps.map((d, i): WinEvent => [i * stepMs, 'r', d.x, d.y]);
+		await playWinEvents(events, steps.length * stepMs);
+		return;
+	}
+
+	// Without the player: one PowerShell run of relative SendInput moves (slower to start)
 	if (process.platform === 'win32') {
 		const systemRoot = process.env.SystemRoot ?? process.env.windir ?? 'C:\\Windows';
 		execFileSync(join(systemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe'), [
