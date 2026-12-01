@@ -189,6 +189,7 @@ describe.each([
 
 			expect(result.tools.map((t) => t.name)).toEqual([
 				'computer',
+				'type_secret',
 			]);
 			expect(result.tools[0]).toMatchObject({
 				name: 'computer',
