@@ -452,6 +452,13 @@ static class Helper {
 		return shown ?? chosen;
 	}
 
+	/// Whether a window belongs to the same app as `win` (its process, or the app a UWP frame hosts).
+	static bool SameApp(IntPtr hwnd, AppWindow win) {
+		if (hwnd == IntPtr.Zero) return false;
+		IntPtr root = Native.GetAncestor(hwnd, Native.GA_ROOT);
+		return Describe(root == IntPtr.Zero ? hwnd : root).Pid == win.Pid;
+	}
+
 	/// Bring an app's window to the front and give it the keyboard. Windows only lets the process
 	/// that received the last input take the foreground, so a zero-length relative mouse move is sent
 	/// first (it makes this process that one without moving anything); attaching to the foreground
@@ -482,12 +489,18 @@ static class Helper {
 			for (int wait = 0; wait < 10 && !ok; wait++) {
 				Thread.Sleep(20);
 				IntPtr fg = Native.GetForegroundWindow();
-				ok = fg == win.Hwnd || Native.GetAncestor(fg, Native.GA_ROOT) == win.Hwnd;
+				ok = fg == win.Hwnd || Native.GetAncestor(fg, Native.GA_ROOT) == win.Hwnd || SameApp(fg, win);
 			}
 		}
 
+		// The app is in front, but one of its own dialogs has the focus (a modal prompt): say so
+		IntPtr focus = Native.GetForegroundWindow();
+		string dialog = null;
+		if (ok && focus != win.Hwnd && Native.GetAncestor(focus, Native.GA_ROOT) != win.Hwnd) dialog = WindowText(focus);
+
 		Native.RECT frame;
 		var result = new Dictionary<string, object> { { "app", win.Name }, { "title", win.Title }, { "front", ok } };
+		if (dialog != null) result["dialog"] = dialog;
 		if (!ok) {
 			// Windows won't let a normal process take the foreground from an elevated window (UIPI)
 			IntPtr fg = Native.GetForegroundWindow();
@@ -728,8 +741,19 @@ static class Helper {
 		Walked w;
 		try {
 			w = Walk(win.Hwnd, maxDepth, maxNodes);
-		} catch (ElementNotAvailableException) {
-			throw new HelperError("no_window", win.Name + "'s window closed while it was being read");
+		} catch (Exception) {
+			// A window closing mid-walk (a dialog being dismissed) makes UI Automation throw all sorts
+			// (ElementNotAvailable, COM errors, even IndexOutOfRange from its cache): try once more,
+			// then report it as gone, which wait_for treats as "not showing yet"
+			Thread.Sleep(100);
+			try {
+				win = PickWindow(Str(req, "app"), Str(req, "window"));
+				w = Walk(win.Hwnd, maxDepth, maxNodes);
+			} catch (HelperError) {
+				throw;
+			} catch (Exception) {
+				throw new HelperError("no_window", win.Name + "'s window closed while it was being read");
+			}
 		}
 
 		// Chromium (Chrome, Edge, and Electron apps such as Discord or VS Code) builds its page's

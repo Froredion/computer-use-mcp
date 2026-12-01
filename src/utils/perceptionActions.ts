@@ -63,7 +63,7 @@ export async function focusApp(target: Target, space: ScreenSpace) {
 	}
 
 	const t0 = performance.now();
-	const r = await helperCall<{app: string; title: string; front: boolean; window?: Rect; in_front?: string; in_front_elevated?: boolean}>('activate', {app: target.app, window: target.window});
+	const r = await helperCall<{app: string; title: string; front: boolean; window?: Rect; dialog?: string; in_front?: string; in_front_elevated?: boolean}>('activate', {app: target.app, window: target.window});
 	if (!r.front) {
 		if (r.in_front_elevated) {
 			throw new Error(`${r.app} could not be brought to the front: ${r.in_front} is in front and runs as administrator, and Windows blocks a normal process from taking focus from it or sending it input. Minimize or close that window (a person has to), or run the server as administrator.`);
@@ -73,7 +73,7 @@ export async function focusApp(target: Target, space: ScreenSpace) {
 	}
 
 	return {
-		app: r.app, window: r.title, ...(r.window ? {box: (({x, y, width, height}) => [x, y, width, height])(toScreenshotBox(r.window, space.scale))} : {}), ms: ms(t0),
+		app: r.app, window: r.title, ...(r.dialog === undefined ? {} : {dialog: `its dialog "${r.dialog}" has the focus`}), ...(r.window ? {box: (({x, y, width, height}) => [x, y, width, height])(toScreenshotBox(r.window, space.scale))} : {}), ms: ms(t0),
 	};
 }
 
