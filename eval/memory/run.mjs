@@ -133,6 +133,7 @@ async function runOne(testCase, rep) {
 		why: score.why,
 		tool_calls: calls.length,
 		computer_calls: calls.filter((c) => c.tool === 'computer').length,
+		invalid_scripts: calls.filter((c) => c.tool === 'computer' && c.error && c.args.action === 'run_script' && /^run_script: step|step \d/.test(c.result)).length,
 		turns: final?.num_turns,
 		cost_usd: final?.total_cost_usd,
 		wall_ms: Date.now() - t0,
@@ -171,7 +172,7 @@ const by = (key) => {
 const line = (name, rs) => {
 	const pass = rs.filter((r) => r.pass).length;
 	const avg = (f) => (rs.reduce((s, r) => s + (f(r) ?? 0), 0) / rs.length);
-	return `${name.padEnd(26)} ${`${pass}/${rs.length}`.padStart(6)}  calls ${avg((r) => r.computer_calls).toFixed(1).padStart(4)}  turns ${avg((r) => r.turns).toFixed(1).padStart(4)}  $${avg((r) => r.cost_usd).toFixed(3)}  ${(avg((r) => r.wall_ms) / 1000).toFixed(0)}s`;
+	return `${name.padEnd(26)} ${`${pass}/${rs.length}`.padStart(6)}  calls ${avg((r) => r.computer_calls).toFixed(1).padStart(4)}  bad scripts ${rs.reduce((n, r) => n + (r.invalid_scripts ?? 0), 0)}  turns ${avg((r) => r.turns).toFixed(1).padStart(4)}  $${avg((r) => r.cost_usd).toFixed(3)}  ${(avg((r) => r.wall_ms) / 1000).toFixed(0)}s`;
 };
 
 console.log('\nper case');

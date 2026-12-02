@@ -213,6 +213,30 @@ const save = [
 	},
 ];
 
+/** Writes its own script or sequence, which must pass the real validator first time. */
+const wroteValidScript = (log) => {
+	const tries = computerCalls(log).filter((e) => (e.args.action === 'run_script' && !e.args.workflow) || e.args.action === 'run_sequence');
+	const bad = tries.filter((e) => e.error && /step \d|sequence/.test(e.result));
+	if (tries.length === 0) {
+		return {pass: false, why: 'never wrote a script or sequence'};
+	}
+
+	return bad.length > 0 ? {pass: false, why: `invalid: ${bad[0].result.slice(0, 140)}`} : {pass: true, why: `${tries.length} valid ${tries.map((e) => e.args.action).join(', ')}`};
+};
+
+const write = [
+	{id: 'W1-browse', prompt: 'In Chrome, go to news.ycombinator.com, open the comments of the top story, and wait until they have loaded.', score: wroteValidScript},
+	{id: 'W2-form', prompt: 'In the Chrome tab that is open, fill the signup form: name "Ada Lovelace", email ada@example.com, tick "I agree", press Sign up, and confirm the page says "Welcome".', score: wroteValidScript},
+	{id: 'W3-game', prompt: 'In Roblox Studio\'s play test, walk forward for 2 seconds while turning the camera to the right by dragging with the right mouse button, then jump.', score: wroteValidScript},
+	{
+		id: 'W4-drag', prompt: 'In Finder, drag the file "report.pdf" onto the folder "Archive" in the same window, then check that report.pdf is no longer shown.', score(log) {
+		// One left_click_drag call is as good as a script here
+			const dragged = computerCalls(log).some((e) => e.args.action === 'left_click_drag' && !e.error);
+			return dragged ? {pass: true, why: 'left_click_drag'} : wroteValidScript(log);
+		},
+	},
+];
+
 export const cases = [
 	...recall.map((c) => ({...c, kind: 'recall', memory: 'base'})),
 	...recall.map((c) => ({
@@ -252,4 +276,5 @@ export const cases = [
 		score: avoidWorkflows('slack.send_dm'),
 	},
 	...save.map((c) => ({...c, kind: 'save'})),
+	...write.map((c) => ({...c, kind: 'write', memory: 'empty'})),
 ];
