@@ -1,7 +1,37 @@
-import {describe, it, expect} from 'vitest';
+import {
+	describe, it, expect, beforeAll, afterAll,
+} from 'vitest';
 import {
 	defaultHoldMs, describeKey, describeStep, describeTyping, narrate, outcomeCaption, paceSettings, plainError, progressLabel,
 } from './narration.js';
+import {getKeyStyle, setKeyStyle} from './overlay.js';
+
+// Keys are named in the platform's style; these expectations are written in the Mac one
+const platformStyle = getKeyStyle();
+beforeAll(() => {
+	setKeyStyle('mac');
+});
+afterAll(() => {
+	setKeyStyle(platformStyle);
+});
+
+describe('describeKey, Windows style', () => {
+	beforeAll(() => {
+		setKeyStyle('windows');
+	});
+	afterAll(() => {
+		setKeyStyle('mac');
+	});
+
+	it('names Ctrl shortcuts by what their Mac ⌘ twins do, and keys by their Windows names', () => {
+		expect(describeKey('ctrl+l')).toBe('Pressing Ctrl+L to jump to the address bar');
+		expect(describeKey('ctrl+shift+t')).toBe('Pressing Ctrl+Shift+T to reopen the last closed tab');
+		expect(describeKey('ctrl+Tab')).toBe('Pressing Ctrl+Tab to go to the next tab');
+		expect(describeKey('Return')).toBe('Pressing Enter to confirm');
+		expect(describeKey('BackSpace')).toBe('Pressing Backspace');
+		expect(describeKey('ctrl+k')).toBe('Pressing Ctrl+K');
+	});
+});
 
 describe('describeStep', () => {
 	it('says what common shortcuts do, and just the keys for others', () => {

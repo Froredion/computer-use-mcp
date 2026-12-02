@@ -6,13 +6,14 @@ import {toKeys} from './xdotoolStringToKeys.js';
 import type {CompiledSequence} from './sequence.js';
 
 /*
- * The on-screen overlay (macOS): an agent cursor that glides to each target before the action
+ * The on-screen overlay (macOS and Windows): an agent cursor that glides to each target before the action
  * fires, a ripple at each click, a HUD of keys and typed text, a banner with the run's goal, and a
  * plain-language caption for each step (narration.ts) with the run's progress and outcome.
  * It is for people watching the agent live or in a recording; the agent never sees it (perception
  * captures leave it out).
  *
- * dist/bin/overlay-helper (helper/overlay-helper.swift) draws it. It is started on first use and
+ * dist/bin/overlay-helper (helper/overlay-helper.swift; overlay-helper.exe from
+ * helper/overlay-helper-win.cs on Windows) draws it. It is started on first use and
  * sent one JSON line per event, fire and forget: nothing waits for it, and if it is missing or dies
  * the actions run exactly as without it.
  */
@@ -117,8 +118,71 @@ export function keyGlyph(key: Key): string {
 	return name.replace(/^Num(?=\d$)/, '').replace(/^NumPad(?=\d$)/, 'Num ');
 }
 
-/** A key or combo as shown in the HUD, Mac style: "cmd+shift+t" -> "⇧⌘T", "Return" -> "↩". */
-export function keyLabel(text: string): string {
+/** How keys are shown: Mac glyphs ("⇧⌘T") or Windows names ("Ctrl+Shift+T"). */
+export type KeyStyle = 'mac' | 'windows';
+
+let keyStyle: KeyStyle = process.platform === 'win32' ? 'windows' : 'mac';
+
+/** The key style for labels and narration; defaults to the platform's. */
+export function getKeyStyle(): KeyStyle {
+	return keyStyle;
+}
+
+export function setKeyStyle(style: KeyStyle): void {
+	keyStyle = style;
+}
+
+const windowsModifiers: Partial<Record<Key, string>> = {
+	[Key.LeftControl]: 'Ctrl',
+	[Key.RightControl]: 'Ctrl',
+	[Key.LeftAlt]: 'Alt',
+	[Key.RightAlt]: 'Alt',
+	[Key.LeftShift]: 'Shift',
+	[Key.RightShift]: 'Shift',
+	[Key.LeftSuper]: 'Win',
+	[Key.RightSuper]: 'Win',
+	[Key.LeftCmd]: 'Win',
+	[Key.RightCmd]: 'Win',
+	[Key.LeftWin]: 'Win',
+	[Key.RightWin]: 'Win',
+	[Key.LeftMeta]: 'Win',
+	[Key.RightMeta]: 'Win',
+	[Key.Fn]: 'Fn',
+};
+
+const windowsModifierOrder = ['Fn', 'Ctrl', 'Alt', 'Shift', 'Win'];
+
+const windowsKeyNames: Partial<Record<Key, string>> = {
+	[Key.Return]: 'Enter',
+	[Key.Enter]: 'Enter',
+	[Key.Escape]: 'Esc',
+	[Key.Delete]: 'Del',
+	[Key.Backspace]: 'Backspace',
+	[Key.Space]: 'Space',
+	[Key.Tab]: 'Tab',
+	[Key.PageUp]: 'PgUp',
+	[Key.PageDown]: 'PgDn',
+	[Key.Home]: 'Home',
+	[Key.End]: 'End',
+	[Key.CapsLock]: 'CapsLock',
+};
+
+/** Keys held together as one label: "⇧⌘T" (mac) or "Ctrl+Shift+T" (windows). */
+export function comboLabel(keys: Key[], style: KeyStyle = keyStyle): string {
+	if (style === 'windows') {
+		const names = keys.map((k) => windowsModifiers[k] ?? windowsKeyNames[k] ?? keyGlyph(k));
+		const mods = [...new Set(names.filter((n) => windowsModifierOrder.includes(n)))].sort((a, b) => windowsModifierOrder.indexOf(a) - windowsModifierOrder.indexOf(b));
+		return [...mods, ...names.filter((n) => !windowsModifierOrder.includes(n))].join('+');
+	}
+
+	const glyphs = keys.map(keyGlyph);
+	const mods = [...new Set(glyphs.filter((g) => modifierOrder.includes(g)))].sort((a, b) => modifierOrder.indexOf(a) - modifierOrder.indexOf(b));
+	const rest = glyphs.filter((g) => !modifierOrder.includes(g));
+	return mods.join('') + rest.join('+');
+}
+
+/** A key or combo as shown in the HUD: "cmd+shift+t" -> "⇧⌘T" on a Mac, "ctrl+shift+t" -> "Ctrl+Shift+T" on Windows. */
+export function keyLabel(text: string, style: KeyStyle = keyStyle): string {
 	let keys: Key[];
 	try {
 		keys = toKeys(text);
@@ -126,10 +190,7 @@ export function keyLabel(text: string): string {
 		return text;
 	}
 
-	const glyphs = keys.map(keyGlyph);
-	const mods = [...new Set(glyphs.filter((g) => modifierOrder.includes(g)))].sort((a, b) => modifierOrder.indexOf(a) - modifierOrder.indexOf(b));
-	const rest = glyphs.filter((g) => !modifierOrder.includes(g));
-	return mods.join('') + rest.join('+');
+	return comboLabel(keys, style);
 }
 
 /** Typed text as shown in the HUD: line breaks as ↩, tabs as ⇥, other control characters dropped. */
@@ -217,10 +278,7 @@ export function sequenceOverlay(compiled: CompiledSequence, start: XY): {t: numb
 				if (op.down) {
 					flushTyped();
 					held.push(op.key);
-					const combo = held.map(keyGlyph);
-					const mods = combo.filter((g) => modifierOrder.includes(g));
-					const rest = combo.filter((g) => !modifierOrder.includes(g));
-					out.push({t, ev: {cmd: 'key', text: mods.join('') + rest.join('+')}});
+					out.push({t, ev: {cmd: 'key', text: comboLabel(held)}});
 				} else if (held.includes(op.key)) {
 					held.splice(held.indexOf(op.key), 1);
 				}
@@ -245,7 +303,7 @@ export function sequenceOverlay(compiled: CompiledSequence, start: XY): {t: numb
 	return out.sort((a, b) => a.t - b.t);
 }
 
-const helperPath = fileURLToPath(new URL('../bin/overlay-helper', import.meta.url));
+const helperPath = fileURLToPath(new URL(process.platform === 'win32' ? '../bin/overlay-helper.exe' : '../bin/overlay-helper', import.meta.url));
 
 /** Restart a dead helper at most this often. */
 const restartAfterMs = 5000;
@@ -261,9 +319,9 @@ export class Overlay {
 
 	constructor(private readonly path = helperPath) {}
 
-	/** Whether the overlay can be shown here (macOS with the helper built). */
+	/** Whether the overlay can be shown here (macOS or Windows, with the helper built). */
 	get supported(): boolean {
-		return process.platform === 'darwin' && existsSync(this.path);
+		return (process.platform === 'darwin' || process.platform === 'win32') && existsSync(this.path);
 	}
 
 	/** The helper's pid while it's running, for perception captures to leave its window out. */
@@ -282,7 +340,7 @@ export class Overlay {
 		}
 
 		try {
-			const child = spawn(this.path, [], {stdio: ['pipe', 'pipe', 'ignore']}) as unknown as ChildProcessWithoutNullStreams;
+			const child = spawn(this.path, [], {stdio: ['pipe', 'pipe', 'ignore'], windowsHide: true}) as unknown as ChildProcessWithoutNullStreams;
 			let markReady = () => undefined as void;
 			this.readyPromise = new Promise<void>((resolve) => {
 				markReady = resolve;

@@ -1,8 +1,19 @@
-import {describe, it, expect} from 'vitest';
+import {
+	describe, it, expect, beforeAll, afterAll,
+} from 'vitest';
 import {Key} from '@nut-tree-fork/nut-js';
 import {
-	defaultGlideMs, glideDuration, keyGlyph, keyLabel, overlaySettings, sequenceOverlay, typedLabel,
+	defaultGlideMs, getKeyStyle, glideDuration, keyGlyph, keyLabel, overlaySettings, sequenceOverlay, setKeyStyle, typedLabel,
 } from './overlay.js';
+
+// Labels default to the platform's style; these expectations are written in the Mac one
+const platformStyle = getKeyStyle();
+beforeAll(() => {
+	setKeyStyle('mac');
+});
+afterAll(() => {
+	setKeyStyle(platformStyle);
+});
 import {compileSequence, sequenceSchema, type Sequence} from './sequence.js';
 
 const space = {scale: 1, width: 1464, height: 823};
@@ -59,6 +70,20 @@ describe('keyLabel', () => {
 	it('names keys without a glyph', () => {
 		expect(keyGlyph(Key.NumPad3)).toBe('Num 3');
 		expect(keyGlyph(Key.Slash)).toBe('/');
+	});
+});
+
+describe('keyLabel, Windows style', () => {
+	it('names modifiers and keys the Windows way, modifiers first', () => {
+		expect(keyLabel('ctrl+l', 'windows')).toBe('Ctrl+L');
+		expect(keyLabel('shift+ctrl+t', 'windows')).toBe('Ctrl+Shift+T');
+		expect(keyLabel('alt+F4', 'windows')).toBe('Alt+F4');
+		expect(keyLabel('super+e', 'windows')).toBe('Win+E');
+		expect(keyLabel('Return', 'windows')).toBe('Enter');
+		expect(keyLabel('escape', 'windows')).toBe('Esc');
+		expect(keyLabel('ctrl+Tab', 'windows')).toBe('Ctrl+Tab');
+		expect(keyLabel('ctrl+shift', 'windows')).toBe('Ctrl+Shift');
+		expect(keyLabel('Up', 'windows')).toBe('↑');
 	});
 });
 

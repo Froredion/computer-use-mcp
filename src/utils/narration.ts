@@ -1,6 +1,6 @@
 import {Key} from '@nut-tree-fork/nut-js';
 import {toKeys} from './xdotoolStringToKeys.js';
-import {keyLabel} from './overlay.js';
+import {comboLabel, getKeyStyle, keyLabel} from './overlay.js';
 
 /*
  * Plain-language narration for the overlay: one sentence per step ("Clicking “Learn more”"), the
@@ -86,8 +86,9 @@ const keyNames: Partial<Record<Key, string>> = {
 export function keyWords(text: string): string {
 	try {
 		const keys = toKeys(text);
-		if (keys.length === 1 && keyNames[keys[0]!]) {
-			return keyNames[keys[0]!]!;
+		const name = keys.length === 1 ? (getKeyStyle() === 'windows' ? windowsKeyNames[keys[0]!] : undefined) ?? keyNames[keys[0]!] : undefined;
+		if (name) {
+			return name;
 		}
 	} catch {
 		return text;
@@ -96,9 +97,31 @@ export function keyWords(text: string): string {
 	return keyLabel(text);
 }
 
+/** On Windows the Mac's ⌘ shortcuts are Ctrl ones, and Backspace isn't called Delete. */
+const windowsKeyNames: Partial<Record<Key, string>> = {
+	[Key.Return]: 'Enter',
+	[Key.Backspace]: 'Backspace',
+	[Key.Delete]: 'Delete',
+};
+
+/** What a shortcut does, looked up by its Mac label; on Windows Ctrl stands in for ⌘ unless the Ctrl combo has its own meaning (Ctrl+Tab). */
+function shortcutPurpose(text: string): string | undefined {
+	const mac = keyLabel(text, 'mac');
+	if (getKeyStyle() !== 'windows' || shortcutPurposes[mac]) {
+		return shortcutPurposes[mac];
+	}
+
+	try {
+		const asCmd = toKeys(text).map((k) => (k === Key.LeftControl || k === Key.RightControl ? Key.LeftCmd : k));
+		return shortcutPurposes[comboLabel(asCmd, 'mac')];
+	} catch {
+		return undefined;
+	}
+}
+
 /** "Pressing ⌘L to jump to the address bar", or "Pressing ⌘K" for a shortcut it doesn't know. */
 export function describeKey(text: string): string {
-	const purpose = shortcutPurposes[keyLabel(text)];
+	const purpose = shortcutPurpose(text);
 	return `Pressing ${keyWords(text)}${purpose ? ` to ${purpose}` : ''}`;
 }
 

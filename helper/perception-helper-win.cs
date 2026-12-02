@@ -19,6 +19,9 @@
 // Edit -> AXTextField, Text -> AXStaticText, ...). "press" runs the element's Invoke pattern (or
 // Toggle, SelectionItem, ExpandCollapse, whichever it has) rather than AXPress.
 //
+// Any request may carry "exclude": pid, the overlay helper's process, as for the Swift helper: screen
+// captures (ocr, ocrfind, thumb, pixel) then leave its windows out, through the Magnification API.
+//
 // Extra error code: "no_desktop" when the input desktop isn't the user's (lock screen, screen saver,
 // UAC prompt), where nothing can be read or captured.
 
@@ -164,6 +167,9 @@ static class Helper {
 
 	static Dictionary<string, object> Handle(Dictionary<string, object> req) {
 		string cmd = Str(req, "cmd") ?? "";
+		// The overlay helper's process, when it is showing: captures leave its windows out
+		double? exclude = Num(req, "exclude");
+		excludePid = exclude.HasValue ? (uint)exclude.Value : 0;
 		switch (cmd) {
 		case "preflight": {
 			string desktop = InputDesktopName();
@@ -900,15 +906,42 @@ static class Helper {
 	// MARK: - Screen capture
 
 	/// Capture a physical-pixel rectangle of the virtual screen as 32-bit BGRA.
+	/// The overlay's process for this request (0 for none). Its window is drawn over everything and
+	/// a plain BitBlt includes it, so captures go through the Magnification API instead, whose filter
+	/// list leaves chosen windows out of just this capture; screen recorders still see the overlay.
+	static uint excludePid;
+
+	/// Whether the overlay is drawing anywhere in `r` (physical pixels), from the rect it publishes;
+	/// if it publishes none (an older helper), assume it might be.
+	static bool OverlayCovers(Rectangle r) {
+		try {
+			using (var map = System.IO.MemoryMappedFiles.MemoryMappedFile.OpenExisting("Local\\ComputerUseMcpOverlay_" + excludePid))
+			using (var view = map.CreateViewAccessor(0, 16, System.IO.MemoryMappedFiles.MemoryMappedFileAccess.Read)) {
+				var drawn = new Rectangle(view.ReadInt32(0), view.ReadInt32(4), view.ReadInt32(8), view.ReadInt32(12));
+				return drawn.Width > 0 && drawn.Height > 0 && drawn.IntersectsWith(r);
+			}
+		} catch (Exception) {
+			return true;
+		}
+	}
+
 	static Bitmap Capture(Rectangle r) {
 		RequireDesktop();
+		if (excludePid != 0 && OverlayCovers(r)) {
+			try {
+				Bitmap clean = MagCapture.Capture(r, excludePid);
+				if (clean != null) return clean;
+			} catch (Exception) { }
+			// Fall back to a plain capture, overlay included
+		}
+
 		IntPtr screen = Native.GetDC(IntPtr.Zero);
 		if (screen == IntPtr.Zero) throw new HelperError("capture_failed", "Screen capture failed: no screen DC");
 		IntPtr mem = Native.CreateCompatibleDC(screen);
 		IntPtr bmp = Native.CreateCompatibleBitmap(screen, r.Width, r.Height);
 		IntPtr old = Native.SelectObject(mem, bmp);
 		try {
-			// No CAPTUREBLT: it makes the cursor flicker, and the overlay sets its own capture exclusion
+			// No CAPTUREBLT: it makes the cursor flicker
 			if (!Native.BitBlt(mem, 0, 0, r.Width, r.Height, screen, r.X, r.Y, Native.SRCCOPY)) {
 				throw new HelperError("capture_failed", "Screen capture failed (BitBlt error " + Marshal.GetLastWin32Error() + ")");
 			}
@@ -1102,6 +1135,115 @@ static class Helper {
 		entry[prefix + "y"] = L(region.Y + y0 / factor);
 		entry[prefix + "w"] = L((x1 - x0) / factor);
 		entry[prefix + "h"] = L((y1 - y0) / factor);
+	}
+}
+
+/// Screen captures that leave one process's windows out (the overlay), through the Magnification
+/// API: a hidden magnifier window at 1x whose source is the rectangle to capture and whose filter list
+/// excludes the windows; its scaling callback hands over the pixels before anything is drawn. Set up
+/// once, on the thread that reads requests (the callback runs synchronously on it).
+static class MagCapture {
+	[StructLayout(LayoutKind.Sequential)] public struct RECT { public int L, T, R, B; }
+	[StructLayout(LayoutKind.Sequential)] public struct MAGIMAGEHEADER { public uint width, height; public Guid format; public uint stride, offset; public UIntPtr cbSize; }
+	public delegate bool ScalingCallback(IntPtr hwnd, IntPtr src, MAGIMAGEHEADER srcHeader, IntPtr dst, MAGIMAGEHEADER dstHeader, RECT unclipped, RECT clipped, IntPtr dirty);
+	delegate IntPtr WndProc(IntPtr h, uint m, IntPtr w, IntPtr l);
+	delegate bool EnumProc(IntPtr h, IntPtr l);
+	[StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)] struct WNDCLASSEX { public int cbSize; public uint style; public WndProc proc; public int cls, wnd; public IntPtr inst, icon, cursor, bg; public string menu, name; public IntPtr iconSm; }
+	[DllImport("Magnification.dll")] static extern bool MagInitialize();
+	[DllImport("Magnification.dll")] static extern bool MagSetWindowSource(IntPtr hwnd, RECT rect);
+	[DllImport("Magnification.dll")] static extern bool MagSetWindowFilterList(IntPtr hwnd, uint mode, int count, IntPtr[] list);
+	[DllImport("Magnification.dll")] static extern bool MagSetImageScalingCallback(IntPtr hwnd, ScalingCallback cb);
+	[DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern ushort RegisterClassEx(ref WNDCLASSEX c);
+	[DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr CreateWindowEx(uint ex, string cls, string name, uint style, int x, int y, int w, int h, IntPtr parent, IntPtr menu, IntPtr inst, IntPtr param);
+	[DllImport("user32.dll")] static extern IntPtr DefWindowProc(IntPtr h, uint m, IntPtr w, IntPtr l);
+	[DllImport("user32.dll")] static extern bool SetWindowPos(IntPtr h, IntPtr after, int x, int y, int w, int hh, uint f);
+	[DllImport("user32.dll")] static extern bool EnumWindows(EnumProc p, IntPtr l);
+	[DllImport("user32.dll")] static extern bool ShowWindow(IntPtr hwnd, int cmd);
+	[DllImport("user32.dll")] static extern bool DestroyWindow(IntPtr hwnd);
+	[DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
+	[DllImport("kernel32.dll", CharSet = CharSet.Unicode)] static extern IntPtr GetModuleHandle(string n);
+
+	static readonly WndProc wndProc = DefWindowProc;
+	static readonly ScalingCallback callback = OnScaled;
+	static bool failed;
+	static Bitmap result;
+
+	static bool OnScaled(IntPtr hwnd, IntPtr src, MAGIMAGEHEADER h, IntPtr dst, MAGIMAGEHEADER dh, RECT unclipped, RECT clipped, IntPtr dirty) {
+		int w = (int)h.width, ht = (int)h.height, stride = (int)h.stride;
+		var bmp = new Bitmap(w, ht, PixelFormat.Format32bppArgb);
+		var data = bmp.LockBits(new Rectangle(0, 0, w, ht), ImageLockMode.WriteOnly, PixelFormat.Format32bppArgb);
+		try {
+			var row = new byte[w * 4];
+			for (int y = 0; y < ht; y++) {
+				Marshal.Copy(src + (int)h.offset + y * stride, row, 0, row.Length);
+				// The magnifier leaves alpha at 0; captures are opaque
+				for (int x = 3; x < row.Length; x += 4) row[x] = 255;
+				Marshal.Copy(row, 0, data.Scan0 + y * data.Stride, row.Length);
+			}
+		} finally {
+			bmp.UnlockBits(data);
+		}
+
+		result = bmp;
+		return true;
+	}
+
+	static bool initialized;
+
+	/// The magnifier only renders reliably the first time a window is used (later captures at other
+	/// sizes came back stale, black, or hung), so each capture gets a fresh one: ~5 ms.
+	public static Bitmap Capture(Rectangle want, uint pid) {
+		if (failed) return null;
+		if (!initialized) {
+			if (!MagInitialize()) {
+				failed = true;
+				return null;
+			}
+
+			var wc = new WNDCLASSEX { cbSize = Marshal.SizeOf(typeof(WNDCLASSEX)), proc = wndProc, inst = GetModuleHandle(null), name = "ComputerUseMcpMagHost" };
+			RegisterClassEx(ref wc);
+			initialized = true;
+		}
+
+		var windows = new List<IntPtr>();
+		EnumWindows((hwnd, l) => {
+			uint p;
+			GetWindowThreadProcessId(hwnd, out p);
+			if (p == pid) windows.Add(hwnd);
+			return true;
+		}, IntPtr.Zero);
+		if (windows.Count == 0) return null;
+
+		// A tiny magnifier window doesn't render: capture at least 64x64 round the request and crop
+		int w = Math.Max(64, want.Width), h = Math.Max(64, want.Height);
+		var r = new Rectangle(want.X - (w - want.Width) / 2, want.Y - (h - want.Height) / 2, w, h);
+		IntPtr inst = GetModuleHandle(null);
+		// As WebRTC's magnifier capturer does: a layered host never shown, and the magnifier hidden
+		IntPtr host = CreateWindowEx(0x00080000 /* WS_EX_LAYERED */, "ComputerUseMcpMagHost", "", 0, 0, 0, 0, 0, IntPtr.Zero, IntPtr.Zero, inst, IntPtr.Zero);
+		IntPtr mag = host == IntPtr.Zero ? IntPtr.Zero : CreateWindowEx(0, "Magnifier", "", 0x40000000 | 0x10000000 /* WS_CHILD | WS_VISIBLE */, 0, 0, 0, 0, host, IntPtr.Zero, inst, IntPtr.Zero);
+		try {
+			if (mag == IntPtr.Zero) return null;
+			ShowWindow(mag, 0 /* SW_HIDE */);
+			if (!MagSetImageScalingCallback(mag, callback)) return null;
+			MagSetWindowFilterList(mag, 0 /* MW_FILTERMODE_EXCLUDE */, windows.Count, windows.ToArray());
+			SetWindowPos(mag, IntPtr.Zero, r.X, r.Y, r.Width, r.Height, 0);
+			result = null;
+			if (!MagSetWindowSource(mag, new RECT { L = r.X, T = r.Y, R = r.Right, B = r.Bottom })) return null;
+			Bitmap got = result;
+			result = null;
+			if (got == null || got.Width != r.Width || got.Height != r.Height) {
+				if (got != null) got.Dispose();
+				return null;
+			}
+
+			if (r == want) return got;
+			using (got) {
+				return got.Clone(new Rectangle(want.X - r.X, want.Y - r.Y, want.Width, want.Height), PixelFormat.Format32bppArgb);
+			}
+		} finally {
+			if (mag != IntPtr.Zero) DestroyWindow(mag);
+			if (host != IntPtr.Zero) DestroyWindow(host);
+		}
 	}
 }
 
