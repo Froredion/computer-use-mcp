@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import {execSync} from 'node:child_process';
+import {createHash, timingSafeEqual} from 'node:crypto';
 import {dirname} from 'node:path';
 import {fileURLToPath} from 'node:url';
 
@@ -61,6 +62,22 @@ function setupSignalHandlers(cleanup: () => Promise<void>): void {
 		console.error('Computer Use MCP server running on stdio');
 	} else if (transport === 'http') {
 		const app = express();
+		// With MCP_HTTP_TOKEN set, every request must carry it as a bearer token. Needed whenever the
+		// server can do more than its callers (e.g. run elevated on Windows, scripts/windows-elevated.ps1)
+		const token = process.env.MCP_HTTP_TOKEN;
+		if (token) {
+			const want = createHash('sha256').update(token).digest();
+			app.use((req, res, next) => {
+				const got = /^Bearer (.+)$/.exec(req.get('authorization') ?? '')?.[1] ?? '';
+				if (!timingSafeEqual(createHash('sha256').update(got).digest(), want)) {
+					res.status(401).json({error: 'unauthorized'});
+					return;
+				}
+
+				next();
+			});
+		}
+
 		app.use(express.json());
 
 		// Stateless: fresh server + transport per request — sharing either misroutes responses on concurrent requests with colliding JSON-RPC IDs (GHSA-345p-7cg4-v4c7).
@@ -78,9 +95,13 @@ function setupSignalHandlers(cleanup: () => Promise<void>): void {
 		});
 
 		const port = parseInt(process.env.PORT || '3000', 10);
-		const httpServer = app.listen(port, () => {
-			console.error(`Computer Use MCP server running on http://localhost:${port}/mcp`);
-			console.error('WARNING: HTTP transport has no authentication. Only use behind a reverse proxy or in a secured setup.');
+		// Loopback only unless HOST says otherwise: this server controls the screen and keyboard
+		const host = process.env.HOST || '127.0.0.1';
+		const httpServer = app.listen(port, host, () => {
+			console.error(`Computer Use MCP server running on http://${host}:${port}/mcp`);
+			if (!token) {
+				console.error('WARNING: no MCP_HTTP_TOKEN set, so the HTTP transport has no authentication. Only use behind a reverse proxy or in a secured setup.');
+			}
 		});
 
 		setupSignalHandlers(async () => {
