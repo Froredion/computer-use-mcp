@@ -50,6 +50,11 @@ export const scriptActions = [
 	'wait_for',
 	'pixel',
 	'focus_app',
+	'open',
+	'clipboard_get',
+	'clipboard_set',
+	'paste',
+	'app_script',
 	'assert',
 ] as const;
 
@@ -75,6 +80,7 @@ export const scriptStepSchema = z.object({
 	duration: z.number().positive().max(10).optional().describe('Seconds, for wait and hold_key'),
 	tracks: sequenceSchema.shape.tracks.optional().describe('For sequence: run_sequence tracks, played with the same timing'),
 	app: z.string().optional(),
+	language: z.enum(['applescript', 'jxa', 'powershell']).optional().describe('For app_script'),
 	window: z.string().optional(),
 	role: z.string().optional(),
 	index: z.number().int().min(0).optional(),
@@ -123,6 +129,10 @@ const required: Partial<Record<ScriptAction, ('text' | 'coordinate' | 'duration'
 	find: ['text'],
 	click_text: ['text'],
 	pixel: ['coordinate'],
+	open: ['text'],
+	clipboard_set: ['text'],
+	paste: ['text'],
+	app_script: ['text'],
 };
 
 export type ValidatedScript = {
@@ -326,6 +336,9 @@ const brief = (m: Match) => ({
 
 /** Per action: the short form of its output kept in the result, and the value save_as keeps. */
 const outputs: Partial<Record<ScriptAction, {summary(r: Record<string, unknown>): unknown; save?(r: Record<string, unknown>): Saved | undefined}>> = {
+	clipboard_get: {summary: (r) => ({text: clip(typeof r.text === 'string' ? r.text : '', 2000)})},
+	app_script: {summary: (r) => ({output: r.output, ...(r.truncated ? {truncated: true} : {})})},
+	open: {summary: (r) => ({opened: r.opened, kind: r.kind})},
 	find: {
 		summary(r) {
 			const matches = (r.matches as Match[] | undefined) ?? [];
