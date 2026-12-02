@@ -273,6 +273,16 @@ export function describeStep(step: NarratedStep, sequenceMs?: number): string {
 			return `Checking the colour at ${where(step.coordinate)}`;
 		case 'focus_app':
 			return `Switching to ${step.app ?? 'the app'}`;
+		case 'open':
+			return `Opening ${text ?? 'it'}${step.app ? ` in ${step.app}` : ''}`;
+		case 'paste':
+			return `Pasting ${text && text.length > 40 ? `${text.length} characters of text` : `“${text ?? ''}”`}`;
+		case 'clipboard_get':
+			return 'Reading the clipboard';
+		case 'clipboard_set':
+			return 'Putting text on the clipboard';
+		case 'app_script':
+			return 'Running a script in the app';
 		case 'assert':
 			if (step.pixel) {
 				return `Checking that the colour at ${where(step.pixel.coordinate)} is ${step.pixel.color?.startsWith('$') ? `the one saved as ${step.pixel.color}` : step.pixel.color}`;

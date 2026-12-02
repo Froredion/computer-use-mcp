@@ -30,6 +30,9 @@ import {
 } from '../utils/script.js';
 import {assertPerceptionSupported} from '../utils/perceptionHelper.js';
 import {fillParams, MemoryStore} from '../utils/memory.js';
+import {
+	appScript, clipboardGet, clipboardSet, defaultLanguage, openTarget, type ScriptLanguage,
+} from '../utils/native.js';
 import {Learner} from '../utils/learning.js';
 import {overlay, overlaySettings} from '../utils/overlay.js';
 import {Presenter} from '../utils/presenter.js';
@@ -120,6 +123,11 @@ const ActionEnum = z.enum([
 	'wait_for',
 	'pixel',
 	'focus_app',
+	'open',
+	'clipboard_get',
+	'clipboard_set',
+	'paste',
+	'app_script',
 	'run_script',
 ]);
 
@@ -139,6 +147,10 @@ const actionDescription = `The action:
 * wait_for: poll locally until text appears (gone: true: disappears), or change: {region?} sees pixels change, up to timeout s
 * pixel: colour at coordinate as "#rrggbb"
 * focus_app: bring app (window optional) to the front with keyboard focus; do it before typing into an app that may not be in front
+* open (text: a URL, file or folder path, or an app's name; app: open it with that app): faster than clicking through the Dock, Start menu or Spotlight. Follow with wait_for
+* paste (text): put text in through the clipboard with one ⌘V/Ctrl+V, far faster than type for long text; the clipboard is restored after
+* clipboard_get, clipboard_set (text)
+* app_script (text: the script; language: applescript, jxa or powershell, default for the platform): run it and return its output. Off unless the server allows it
 * run_script: a whole job in one call (see script). run_sequence: timed, simultaneous input (see sequence)
 ui_tree, find, click_text, wait_for, pixel and focus_app work on macOS and Windows.`;
 
@@ -200,7 +212,8 @@ export function registerComputer(server: McpServer, memory = new MemoryStore(), 
 				change: z.object({
 					region: z.array(z.number()).length(4).optional().describe('[x, y, width, height]; default the whole screen'),
 				}).strict().optional().describe('For wait_for: wait until pixels change'),
-				timeout: z.number().positive().max(120).optional().describe('For wait_for: seconds (default 10)'),
+				timeout: z.number().positive().max(120).optional().describe('For wait_for and app_script: seconds (default 10; app_script 30)'),
+				language: z.enum(['applescript', 'jxa', 'powershell']).optional().describe('For app_script'),
 				show: z.boolean().optional().describe('Draw this call on screen for people watching (agent cursor, clicks, keys, captions); ~0.2 s per mouse action. Off unless asked'),
 				real_mouse_glide: z.boolean().optional().describe('Move the real pointer smoothly instead of jumping'),
 				goal: z.string().max(200).optional().describe('With show: one sentence on what a run_script/run_sequence is for, shown as a banner'),
@@ -306,6 +319,7 @@ type ActionArgs = {
 	gone?: boolean | undefined;
 	change?: {region?: number[]} | undefined;
 	timeout?: number | undefined;
+	language?: ScriptLanguage | undefined;
 };
 
 async function getSpace(): Promise<ScreenSpace> {
@@ -329,7 +343,7 @@ const asPoint = (c: [number, number]) => ({x: c[0], y: c[1]});
 async function performAction(args: ActionArgs, space: ScreenSpace, show: Presenter): Promise<CallToolResult> {
 	const {
 		action, coordinate, text, start_coordinate: startCoordinate, offset, duration, sequence,
-		app, window, role, index, button, gone, change, timeout,
+		app, window, role, index, button, gone, change, timeout, language,
 	} = args;
 	const {scale} = space;
 
@@ -383,6 +397,52 @@ async function performAction(args: ActionArgs, space: ScreenSpace, show: Present
 
 		case 'focus_app':
 			return jsonResult(await focusApp({app, window}, space));
+
+		case 'open':
+			if (!text) {
+				throw new Error('text required for open: a URL, a path, or an app name');
+			}
+
+			return jsonResult(await openTarget(text, app));
+
+		case 'clipboard_get':
+			return jsonResult({text: await clipboardGet()});
+
+		case 'clipboard_set':
+			if (text === undefined) {
+				throw new Error('text required for clipboard_set');
+			}
+
+			await clipboardSet(text);
+			return jsonResult({ok: true, chars: text.length});
+
+		case 'paste': {
+			if (!text) {
+				throw new Error('text required for paste');
+			}
+
+			// Keep what was on the clipboard (if it was text) and put it back once the app has pasted
+			const previous = await clipboardGet().catch(() => '');
+			await clipboardSet(text);
+			show.type(text);
+			const keys = toKeys(process.platform === 'darwin' ? 'cmd+v' : 'ctrl+v');
+			await keyboard.pressKey(...keys);
+			await keyboard.releaseKey(...keys);
+			await sleep(250);
+			const restored = previous !== '';
+			if (restored) {
+				await clipboardSet(previous);
+			}
+
+			return jsonResult({ok: true, chars: text.length, clipboard_restored: restored});
+		}
+
+		case 'app_script':
+			if (!text) {
+				throw new Error('text required for app_script: the script to run');
+			}
+
+			return jsonResult(await appScript(text, language ?? defaultLanguage(), (timeout ?? 30) * 1000));
 
 		case 'pixel': {
 			if (!scaledCoordinate) {

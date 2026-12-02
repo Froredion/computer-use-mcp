@@ -50,7 +50,7 @@ export function redactSecrets(steps: unknown[]): {steps: unknown[]; params: Reco
 	let credentialField = false;
 	for (const s of steps) {
 		const step = (s && typeof s === 'object' ? s : {}) as {action?: string; text?: unknown};
-		if (step.action === 'type' && typeof step.text === 'string') {
+		if ((step.action === 'type' || step.action === 'paste' || step.action === 'clipboard_set') && typeof step.text === 'string') {
 			const value = step.text.replace(/[\n\t]+$/, '');
 			if (value && (credentialField || looksLikeCredential(value)) && !secrets.includes(value)) {
 				secrets.push(value);
