@@ -70,7 +70,8 @@ const matchWinApp = (text: string): number => {
 	return (JSON.parse(out.trim().split('\n')[0]!) as {result: {index: number}}).result.index;
 };
 
-describe.skipIf(process.platform !== 'win32' || !existsSync(winHelperBin))('app name matching (Windows)', () => {
+// Spawns the helper exe once per call: the first spawns on a fresh CI runner take seconds (antivirus scan).
+describe.skipIf(process.platform !== 'win32' || !existsSync(winHelperBin))('app name matching (Windows)', {timeout: 30_000}, () => {
 	it('accepts the description, the process name or the exe', () => {
 		expect(matchWinApp('Google Chrome')).toBe(0);
 		expect(matchWinApp('chrome')).toBe(0);
