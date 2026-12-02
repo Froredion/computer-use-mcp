@@ -3,9 +3,12 @@ import {McpServer} from '@modelcontextprotocol/sdk/server/mcp.js';
 import {registerAll} from './tools/index.js';
 import {buildInstructions, MemoryStore, memoryDir} from './utils/memory.js';
 import {loadFleet} from './utils/fleet.js';
+import {Learner} from './utils/learning.js';
 
-export function createServer(): McpServer {
+/** `learnerFor` is for tests and evals that need to see or drive what the server learns. */
+export function createServer(learnerFor: (memory: MemoryStore) => Learner = (memory) => new Learner(memory)): McpServer {
 	const memory = new MemoryStore(memoryDir(), loadFleet());
+	const learner = learnerFor(memory);
 	const server = new McpServer(
 		{
 			name: 'computer-use-mcp',
@@ -17,7 +20,7 @@ export function createServer(): McpServer {
 		},
 	);
 
-	registerAll(server, memory);
+	registerAll(server, memory, learner);
 
 	return server;
 }

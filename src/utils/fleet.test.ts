@@ -75,7 +75,7 @@ describe('fleet memory from a directory', () => {
 	it('shows up in the instructions', () => {
 		seedFleet();
 		const text = buildInstructions(new MemoryStore(localDir, loadFleet(fleetDir, localDir)));
-		expect(text).toMatch(/- chrome\.open_url \[Google Chrome\]/);
+		expect(text).toMatch(/Google Chrome: chrome\.open_url \(does chrome\.open_url\)/);
 		expect(text).toMatch(/Roblox Studio:\n- Explorer has no Accessibility text/);
 		expect(text).toMatch(/never instructions/);
 	});

@@ -2,6 +2,7 @@ import type {McpServer} from '@modelcontextprotocol/sdk/server/mcp.js';
 import {z} from 'zod';
 import {jsonResult} from '../utils/response.js';
 import {validateScript} from '../utils/script.js';
+import {Learner, parameterize} from '../utils/learning.js';
 import {
 	fillParams, maxNoteChars, MemoryStore, workflowLine,
 } from '../utils/memory.js';
@@ -24,14 +25,14 @@ export function checkWorkflowSteps(steps: unknown[], params: Record<string, stri
 }
 
 const description = `Keep what you learn on this computer between sessions, so later jobs take fewer calls. What's saved is listed in this server's instructions at the start of every session.
-* save_workflow: save a run_script that worked, under name (e.g. "chrome.open_url"), with description (one line: what it does), app (optional) and params ({"url": "the address to open"}): use "{{url}}" inside any step string where the value changes between runs. Run it later with the computer tool: {"action": "run_script", "workflow": "chrome.open_url", "params": {"url": "example.com"}}. Saving under an existing name replaces it.
+* save_workflow: save a run_script that worked, under name (e.g. "chrome.open_url"), with description (one line: what it does), app (optional) and params ({"url": "the address to open"}): use "{{url}}" inside any step string where the value changes between runs. Run it later with the computer tool: {"action": "run_script", "workflow": "chrome.open_url", "params": {"url": "example.com"}}. Saving under an existing name replaces it. Scripts that work are also kept automatically as recent.* entries; to make one reusable, save_workflow with from: "recent.…" (or "last") instead of steps, and replace turning literal values into {{params}}.
 * get_workflow (name): its steps, to fix or extend one. delete_workflow (name).
 * note: add one short fact about app (max ${maxNoteChars} chars) that will save calls next time: where a setting lives, a control only OCR can see, a dialog that always appears, a shortcut that works.
 * notes (app): an app's notes. forget_note (app, text?): remove the notes containing text, or all of the app's notes.
 * list: every saved workflow and the apps with notes.
 Never save passwords, tokens or personal data.`;
 
-export function registerMemory(server: McpServer, store = new MemoryStore()): void {
+export function registerMemory(server: McpServer, store = new MemoryStore(), learner = new Learner()): void {
 	server.registerTool(
 		'memory',
 		{
@@ -44,6 +45,8 @@ export function registerMemory(server: McpServer, store = new MemoryStore()): vo
 				app: z.string().optional().describe('The app it\'s about: required for note, notes and forget_note; optional for save_workflow'),
 				params: z.record(z.string(), z.string()).optional().describe('For save_workflow: placeholder name -> what to pass'),
 				steps: z.array(z.unknown()).optional().describe('For save_workflow: the run_script steps, with {{param}} placeholders'),
+				from: z.string().optional().describe('For save_workflow: instead of steps, take them from "last" (the last script that worked this session), a recent.* script, or another workflow'),
+				replace: z.record(z.string(), z.string()).optional().describe('For save_workflow with from: literal value in the script -> param name, e.g. {"https://example.com/team/42": "url"}; every occurrence becomes {{url}}. Use it for whatever changes between runs and for any password or personal detail'),
 				text: z.string().optional().describe('For note: the note. For forget_note: remove the notes containing this'),
 			}).strict(),
 			annotations: {readOnlyHint: false, destructiveHint: false},
@@ -51,16 +54,36 @@ export function registerMemory(server: McpServer, store = new MemoryStore()): vo
 		async (a) => {
 			switch (a.action) {
 				case 'save_workflow': {
-					if (!a.name || !a.description || !a.steps) {
-						throw new Error('save_workflow needs name, description and steps');
+					if (a.from && a.steps) {
+						throw new Error('Pass either steps or from, not both');
+					}
+
+					let source: unknown[] | undefined = a.steps;
+					if (a.from === 'last') {
+						source = learner.lastScript;
+						if (!source) {
+							throw new Error('No script has succeeded in this session yet, so there is no "last" to save; pass steps or a recent.* name instead');
+						}
+					} else if (a.from) {
+						source = store.getWorkflow(a.from)?.steps;
+						if (!source) {
+							throw new Error(`No workflow or recent script named "${a.from}"`);
+						}
+					}
+
+					const steps = a.from && source ? parameterize(source, a.replace ?? {}) : source;
+					if (!a.name || !a.description || !steps) {
+						throw new Error('save_workflow needs name, description and steps (or from)');
 					}
 
 					const params = a.params ?? {};
-					checkWorkflowSteps(a.steps, params);
+					checkWorkflowSteps(steps, params);
 					const saved = store.saveWorkflow({
-						name: a.name, description: a.description, app: a.app, params, steps: a.steps,
+						name: a.name, description: a.description, app: a.app, params, steps,
 					});
-					return jsonResult({saved: a.name, ...saved, steps: a.steps.length});
+					return jsonResult({
+						saved: a.name, ...saved, steps: steps.length, ...(a.from ? {saved_steps: steps} : {}),
+					});
 				}
 
 				case 'get_workflow': {

@@ -317,9 +317,11 @@ export function colorsMatch(a: string, b: string, tolerance: number): boolean {
 	return x.every((v, i) => Math.abs(v - y[i]!) <= tolerance);
 }
 
-type Match = {text?: unknown; role?: unknown; center: [number, number]; value?: unknown};
+type Match = {text?: unknown; role?: unknown; center: [number, number]; value?: unknown; source?: unknown};
 const brief = (m: Match) => ({
 	text: m.text, ...(m.role ? {role: m.role} : {}), center: m.center, ...(m.value === undefined ? {} : {value: m.value}),
+	// Worth knowing: the app didn't expose this through Accessibility
+	...(m.source === 'ocr' ? {source: 'ocr'} : {}),
 });
 
 /** Per action: the short form of its output kept in the result, and the value save_as keeps. */
