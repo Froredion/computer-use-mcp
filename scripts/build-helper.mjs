@@ -7,6 +7,7 @@
 // Windows (the C# compiler that ships with .NET Framework 4.x in every Windows install; nothing to install):
 //   perception-helper.exe  UI Automation tree, Windows.Media.Ocr, pixel capture
 //   input-helper.exe       native input player: scan-code keys, relative mouse deltas, ms timing
+//   overlay-helper.exe     the on-screen overlay
 import {execFileSync} from 'node:child_process';
 import {existsSync, mkdirSync} from 'node:fs';
 import {arch} from 'node:os';
@@ -45,7 +46,7 @@ function buildWindows() {
 		.map((dir) => join(windir, 'Microsoft.NET', dir, 'v4.0.30319'))
 		.find((dir) => existsSync(join(dir, 'csc.exe')));
 	if (!framework) {
-		console.error('build-helper: the .NET Framework 4 C# compiler (csc.exe) was not found, skipping perception-helper.exe and input-helper.exe');
+		console.error('build-helper: the .NET Framework 4 C# compiler (csc.exe) was not found, skipping the Windows helpers');
 		return;
 	}
 
@@ -82,6 +83,19 @@ function buildWindows() {
 		'helper\\input-helper-win.cs',
 	], {stdio: 'inherit'});
 	console.error('build-helper: built dist/bin/input-helper.exe');
+
+	execFileSync(join(framework, 'csc.exe'), [
+		'/nologo',
+		'/optimize+',
+		'/platform:anycpu',
+		'/target:winexe',
+		'/out:dist\\bin\\overlay-helper.exe',
+		'/r:System.Windows.Forms.dll',
+		'/r:System.Drawing.dll',
+		'/r:System.Web.Extensions.dll',
+		'helper\\overlay-helper-win.cs',
+	], {stdio: 'inherit'});
+	console.error('build-helper: built dist/bin/overlay-helper.exe');
 }
 
 if (process.platform === 'darwin') {

@@ -192,7 +192,7 @@ Finding and checking without screenshots (macOS, Windows):
 Doing a whole job in one call:
 * When you can predict the steps of a job, send them all as one run_script instead of one call per step: each call costs you seconds of round trip, while a script runs its steps in milliseconds each and stops with the reason and a ui_tree if anything goes wrong.
 
-Showing a person what you do (macOS):
+Showing a person what you do (macOS, Windows):
 * show: true on any call draws an on-screen overlay for people watching or recording: a pink agent cursor that glides to each target before the click (~0.2 s per mouse action), click ripples, the keys and text being typed, and a plain-language caption of each step with its progress ("Step 4 of 5"). It never appears in what ui_tree, find, wait_for or pixel read. real_mouse_glide: true moves the real pointer smoothly instead of jumping. Leave both off unless asked; the server may also have them on by default.
 * When recording or demoing to a person, make it followable: pass show: true; a goal on run_script or run_sequence (one plain sentence, e.g. "open info.cern.ch and follow its 'Browse the first website' link"), shown as a banner for the whole run and as "Done: <goal>" at the end; a note on each step whose purpose isn't obvious from the action (e.g. "Clicking 'Browse the first website' to open the very first web page"); steps without one get a generated sentence ("Pressing ⌘L to jump to the address bar"); and pace_ms: ${demoPaceMs}, which pauses after each step so the caption can be read and holds the start and the result for ${defaultHoldMs} ms (hold_ms). The pauses don't count toward any timeout.`;
 
@@ -234,7 +234,7 @@ export function registerComputer(server: McpServer, memory = new MemoryStore(), 
 					region: z.array(z.number()).length(4).optional().describe('[x, y, width, height] in screenshot pixels; default the whole screen'),
 				}).strict().optional().describe('For wait_for: wait until the pixels in region change'),
 				timeout: z.number().positive().max(120).optional().describe('For wait_for: seconds to wait before giving up (default 10, max 120)'),
-				show: z.boolean().optional().describe('Show what this call does on screen for people watching or recording (macOS): agent cursor, click ripples, key HUD, step captions. Adds a ~0.2 s glide before each mouse action. Default: the server\'s COMPUTER_USE_MCP_OVERLAY setting (off unless set)'),
+				show: z.boolean().optional().describe('Show what this call does on screen for people watching or recording (macOS, Windows): agent cursor, click ripples, key HUD, step captions. Adds a ~0.2 s glide before each mouse action. Default: the server\'s COMPUTER_USE_MCP_OVERLAY setting (off unless set)'),
 				real_mouse_glide: z.boolean().optional().describe('Move the real pointer smoothly to each target instead of jumping. Default: COMPUTER_USE_MCP_GLIDE (off unless set)'),
 				goal: z.string().max(200).optional().describe('For run_script and run_sequence, with the overlay on: what the whole run is for, in one plain sentence. Shown as a banner at the top for the whole run, then as "Done: <goal>"'),
 				note: z.string().max(200).optional().describe('With the overlay on: a plain-language caption for this action or run_sequence, instead of the generated one'),
