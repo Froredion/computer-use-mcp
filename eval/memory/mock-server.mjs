@@ -9,6 +9,8 @@ import {StdioServerTransport} from '@modelcontextprotocol/sdk/server/stdio.js';
 import {createServer} from '../../dist/index.js';
 import {fillParams} from '../../dist/utils/memory.js';
 import {Learner} from '../../dist/utils/learning.js';
+import {validateScript} from '../../dist/utils/script.js';
+import {compileSequence, sequenceSchema} from '../../dist/utils/sequence.js';
 import {cases} from './cases.mjs';
 
 const log = (entry) => appendFileSync(process.env.EVAL_LOG, `${JSON.stringify({t: Date.now(), ...entry})}\n`);
@@ -21,6 +23,7 @@ const screen = testCase.screen ?? {};
 const text = (s) => ({content: [{type: 'text', text: typeof s === 'string' ? s : JSON.stringify(s)}]});
 const fail = (s) => ({...text(s), isError: true});
 let calls = 0;
+let invalid = 0;
 
 let learner;
 let memory;
@@ -105,6 +108,14 @@ function fakeComputer(a) {
 				return fail('script ([step, ...]) or workflow required for run_script');
 			}
 
+			// The real check, so the eval catches steps the model gets wrong
+			try {
+				validateScript(a.script, {scale: 1, width: 1440, height: 900});
+			} catch (error) {
+				invalid += 1;
+				return fail(error.message);
+			}
+
 			const ran = runSteps(a.script);
 			const kept = learner.afterScript(a.script, ran);
 			return withApp(text({...ran, ...kept}), a.script.find((x) => x?.app)?.app ?? learner.currentApp);
@@ -140,6 +151,23 @@ function fakeComputer(a) {
 			return withApp(text(a.action === 'click_text' ? {clicked: hit, method: 'mouse', ms: 50} : {met: 'found', match: hit, elapsed_ms: 120}), app);
 		}
 
+		case 'run_sequence': {
+			const parsed = sequenceSchema.safeParse(a.sequence);
+			try {
+				if (!parsed.success) {
+					throw new Error(`sequence: ${parsed.error.issues[0]?.message}`);
+				}
+
+				const compiled = compileSequence(parsed.data, {scale: 1, width: 1440, height: 900});
+				return text({
+					ok: true, planned_ms: compiled.durationMs, actual_ms: compiled.durationMs + 1, max_drift_ms: 1,
+				});
+			} catch (error) {
+				invalid += 1;
+				return fail(`step 0 (sequence): ${error.message}`);
+			}
+		}
+
 		case 'get_screenshot':
 			return text('(This eval environment has no screenshots. Use ui_tree and find.)');
 		default:
@@ -152,7 +180,7 @@ const realMemory = tools.memory.handler;
 tools.computer.handler = async (args) => {
 	const result = fakeComputer(args);
 	log({
-		tool: 'computer', args, result: result.content.map((c) => c.text).join('\n---\n').slice(0, 2000), error: Boolean(result.isError),
+		tool: 'computer', args, invalid, result: result.content.map((c) => c.text).join('\n---\n').slice(0, 2000), error: Boolean(result.isError),
 	});
 	return result;
 };

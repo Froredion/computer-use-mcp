@@ -18,7 +18,7 @@ import {
 } from '../utils/scaling.js';
 import {drag, moveRelative, type DragButton} from '../utils/pointer.js';
 import {
-	compileSequence, playWithNut, sequenceSchema, type Sequence,
+	compileSequence, playWithNut, sequenceSchema, stepActions, type Sequence,
 } from '../utils/sequence.js';
 import {playOnMac} from '../utils/sequenceMac.js';
 import {playOnWindows, winNativeInput} from '../utils/sequenceWin.js';
@@ -26,7 +26,7 @@ import {
 	clickText, find, findText, focusApp, pixel, uiTree, waitFor, type ClickButton,
 } from '../utils/perceptionActions.js';
 import {
-	runScript, scriptSchema, validateScript, type ResolvedStep, type ScriptDeps, type ScriptResult,
+	runScript, scriptActions, validateScript, type ResolvedStep, type ScriptDeps, type ScriptResult,
 } from '../utils/script.js';
 import {assertPerceptionSupported} from '../utils/perceptionHelper.js';
 import {fillParams, MemoryStore} from '../utils/memory.js';
@@ -125,76 +125,42 @@ const ActionEnum = z.enum([
 
 const perceptionActions = new Set(['ui_tree', 'find', 'click_text', 'wait_for', 'pixel', 'focus_app']);
 
-const actionDescription = `The action to perform. The available actions are:
-* key: Press a key or key-combination on the keyboard.
-* type: Type a string of text on the keyboard. A newline (\\n) presses Return.
-* get_cursor_position: Get the current (x, y) pixel coordinate of the cursor on the screen.
-* mouse_move: Move the cursor to a specified (x, y) pixel coordinate on the screen.
-* left_click: Click the left mouse button. If coordinate is provided, moves to that position first.
-* left_click_drag: Press the left button at start_coordinate (or the current cursor position if omitted), move smoothly to coordinate, and release. Works for drag-and-drop, sliders, selections and in-game drag detectors.
-* right_click_drag: Same as left_click_drag with the right button. In 3D apps and games (e.g. Roblox) this rotates the camera; the camera turns by the distance dragged, not to a point.
-* middle_click_drag: Same as left_click_drag with the middle button (pans in many 3D/CAD apps).
-* left_mouse_down: Press and hold the left button (at coordinate if provided). Follow with mouse_move / mouse_move_relative and left_mouse_up for custom drags or held clicks.
-* left_mouse_up: Release the left button (at coordinate if provided).
-* mouse_move_relative: Move the mouse by offset (dx, dy) in screenshot pixels as relative motion. Use this to turn a game camera when the cursor is locked (first person, shift-lock), where absolute moves do nothing. Positive dx turns right, positive dy looks down.
-* hold_key: Hold a key or key-combination (text) for duration seconds, e.g. "w" for 2 to walk forward in a game. Max 10 seconds.
-* wait: Wait for duration seconds (max 10), e.g. for an animation or load, before the next screenshot.
-* right_click: Click the right mouse button. If coordinate is provided, moves to that position first.
-* middle_click: Click the middle mouse button. If coordinate is provided, moves to that position first.
-* double_click: Double-click the left mouse button. If coordinate is provided, moves to that position first.
-* scroll: Scroll the screen in a specified direction. Requires coordinate (moves there first) and text parameter with direction: "up", "down", "left", or "right". Optionally append ":N" to scroll N pixels (default 300), e.g. "down:500".
-* get_screenshot: Take a screenshot of the screen.
-* run_sequence: Play a timed choreography of inputs in one call, with millisecond timing and no screenshots in between (see sequence).
-* ui_tree (macOS, Windows): Text outline of the frontmost window (or app) from the Accessibility API (UI Automation on Windows): role, label, value, state, and each element's centre and size in screenshot pixels. A few KB; no image.
-* find (macOS, Windows): Locate text (plus optional role, app, window). Searches the Accessibility tree, then on-screen text via OCR (also when the tree has only partial matches, e.g. an open context menu, which isn't in the tree). Returns matches (best first) with source "ax"/"ocr", centre, box, confidence; an empty list if nothing matches.
-* click_text (macOS, Windows): find, then click the best match's centre with the mouse (button, index optional; offset [dx, dy] clicks beside it instead, e.g. [0, -8] for a toolbar icon above a caption that isn't clickable itself). If something covers it, a button/link/checkbox is pressed through Accessibility (UI Automation on Windows) instead. Errors listing the candidates if several match equally and no index is given.
-* wait_for (macOS, Windows): Poll locally until text appears (or with gone: true, disappears), or until change: {region?} sees the pixels change, up to timeout seconds. Returns how long it took; errors on timeout.
-* pixel (macOS, Windows): Colour at coordinate as "#rrggbb".
-* focus_app (macOS, Windows): Bring app (and its window whose title contains window, if given) to the front with keyboard focus, so following keys and clicks go there. Errors if it can't. Do this before typing into an app that may not be in front.
-* run_script: Run a whole multi-step job (input and checks) in this one call, locally, with no round trip to you between steps (see script).`;
+const actionDescription = `The action:
+* key (text "ctrl+s", "Return"), type (text; \\n presses Return), hold_key (text, duration s, max 10), wait (duration s, max 10)
+* left_click, right_click, middle_click, double_click: at coordinate if given
+* mouse_move (coordinate), mouse_move_relative (offset [dx, dy]: turns a locked game camera; +dx right, +dy down), get_cursor_position
+* left_click_drag, right_click_drag (turns a 3D/game camera by the distance dragged), middle_click_drag: from start_coordinate (default: the cursor) to coordinate, eased
+* left_mouse_down / left_mouse_up (at coordinate if given), for custom drags and held clicks
+* scroll: coordinate and text "up"/"down"/"left"/"right", optionally ":N" pixels (default 300), e.g. "down:500"
+* get_screenshot
+* ui_tree: text outline of the frontmost window (or app/window): role, label, value, state, centre and size. A few KB, no image
+* find: locate text (role, app, window optional) in the Accessibility tree, then by OCR; matches best first with source "ax"/"ocr", centre, box
+* click_text: find, then click the best match (button, index, offset [dx, dy] to click beside it). A covered button/link/checkbox is pressed through Accessibility instead. Errors listing candidates on a tie unless index is given
+* wait_for: poll locally until text appears (gone: true: disappears), or change: {region?} sees pixels change, up to timeout s
+* pixel: colour at coordinate as "#rrggbb"
+* focus_app: bring app (window optional) to the front with keyboard focus; do it before typing into an app that may not be in front
+* run_script: a whole job in one call (see script). run_sequence: timed, simultaneous input (see sequence)
+ui_tree, find, click_text, wait_for, pixel and focus_app work on macOS and Windows.`;
 
-const sequenceDescription = `For run_sequence. Use it when input must be timed or simultaneous, which separate tool calls are too slow for: walking while turning a game camera, holding keys for exact times, key combos held during a drag, timed drags.
-tracks all start together at t=0; steps in a track run one after another. Step actions: key, key_down, key_up, hold_key (text + duration), type (text), click (button?, coordinate?, count?), mouse_down / mouse_up (button?, coordinate?), mouse_move (coordinate, duration? = eased glide), mouse_move_relative (offset, duration?), drag (button?, start_coordinate?, coordinate, duration?), scroll (text "down:600", coordinate?, duration?), wait (duration). Durations are seconds; coordinates and offsets are screenshot pixels. Max 60 s in total. Keys or buttons still held at the end are released. Returns planned vs actual time and the timing drift; take a screenshot afterwards to see the result.
-Example, walk forward 2 s while right-dragging the camera to turn, then jump:
-{"tracks": [[{"action": "hold_key", "text": "w", "duration": 2}, {"action": "key", "text": "space"}], [{"action": "wait", "duration": 0.3}, {"action": "mouse_down", "button": "right", "coordinate": [700, 400]}, {"action": "mouse_move_relative", "offset": [300, 0], "duration": 1.5}, {"action": "mouse_up", "button": "right"}]]}`;
+const sequenceDescription = `For run_sequence, when input must be timed or simultaneous (walk while turning a camera, hold keys for exact times, a combo held during a drag): {"tracks": [[step, ...], ...]}. Tracks start together at t=0; a track's steps run in order. Steps: key, key_down, key_up, hold_key (text, duration), type (text), click (button?, coordinate?, count?), mouse_down / mouse_up (button?, coordinate?), mouse_move (coordinate, duration?), mouse_move_relative (offset, duration?), drag (button?, start_coordinate?, coordinate, duration?), scroll (text "down:600", coordinate?, duration?), wait (duration). Seconds and screenshot pixels; max 60 s; held keys and buttons are released at the end.
+Example, walk 2 s while turning, then jump: {"tracks": [[{"action": "hold_key", "text": "w", "duration": 2}, {"action": "key", "text": "space"}], [{"action": "mouse_down", "button": "right", "coordinate": [700, 400]}, {"action": "mouse_move_relative", "offset": [300, 0], "duration": 1.5}, {"action": "mouse_up", "button": "right"}]]}`;
 
-const scriptDescription = `For run_script: steps run in order, locally, in about a second for a typical job, where one tool call per step costs several seconds each. Use it for any job whose steps you can predict (open a URL, fill a form, go through a menu, click then wait for the result); take single actions only to look around first or to recover.
-Steps: any single action above except get_screenshot, run_sequence and run_script, with the same fields (key, type, left_click, scroll, hold_key, wait, ui_tree, find, click_text, wait_for, pixel, …), plus:
-* key_down / key_up (text): hold a key or combo across later steps, e.g. cmd while clicking several items.
-* sequence (tracks): an embedded run_sequence, same tracks and timing.
-* assert: check now, without waiting, and fail the script if false: text (with gone: true to require it absent; role/app/window optional), or pixel: {coordinate, color "#rrggbb", tolerance? (per channel, default 8)}.
-Any step may have note: a short plain-language sentence shown on the overlay while it runs (see below), optional: true (a failure is noted and the script carries on) and timeout (seconds; for wait_for how long to wait, default 10; otherwise a cap on the step). save_as: "name" on find, click_text, wait_for or get_cursor_position keeps the best match's centre for a later coordinate "$name" (a find with save_as fails if nothing matches); on pixel it keeps the colour, for assert pixel.color "$name".
-The whole script is checked before anything runs (max 200 steps, 120 s). It stops at the first failing step that isn't optional and returns failed_step, error and the frontmost window's ui_tree, so you can fix it in one more call (on_fail_screenshot: true adds a small screenshot). Keys and the mouse button it left held are released. On success it returns each step's time and the data of steps that return some (find matches with their value, e.g. a text field's contents; pixel colours; ui_tree text).
-Example, open a page and follow a link:
-[{"action": "key", "text": "cmd+l"}, {"action": "type", "text": "info.cern.ch\\n"}, {"action": "wait_for", "text": "Browse the first website", "role": "link", "timeout": 15}, {"action": "click_text", "text": "Browse the first website", "role": "link"}, {"action": "wait_for", "text": "World Wide Web"}, {"action": "find", "text": "Address and search bar", "role": "textfield"}]`;
+const scriptDescription = `For run_script: [step, ...] run in order locally, in about a second for a typical job, where a call per step costs seconds each. Use it for any job whose steps you can predict; single actions are for looking around and recovering.
+A step is any single action except get_screenshot, run_script and run_sequence, with the same fields (text, coordinate, start_coordinate, offset, duration, app, window, role, index, button, gone, change, timeout), or:
+* key_down / key_up (text): hold a key across later steps
+* sequence (tracks): an embedded run_sequence
+* assert: fail now unless text is shown (gone: true: absent) or pixel: {coordinate, color "#rrggbb", tolerance? default 8} matches
+Any step may have optional: true (carry on if it fails), timeout (s; for wait_for how long to wait, default 10), note (overlay caption), and on find, click_text, wait_for or get_cursor_position save_as: "name" to use its centre later as coordinate "$name" (on pixel: its colour, for assert pixel.color "$name").
+Checked before anything runs (max 200 steps, 120 s). Stops at the first failing step that isn't optional and returns failed_step, error and the window's ui_tree (on_fail_screenshot: true adds a small screenshot). On success: each step's time, plus what find, pixel and ui_tree steps returned. End with a wait_for or assert that proves the job worked.
+Example: [{"action": "key", "text": "cmd+l"}, {"action": "type", "text": "info.cern.ch\\n"}, {"action": "click_text", "text": "Browse the first website", "role": "link", "timeout": 15}, {"action": "wait_for", "text": "World Wide Web"}]`;
 
-const toolDescription = `Use a mouse and keyboard to interact with a computer, and take screenshots.
-* This is an interface to a desktop GUI. You do not have access to a terminal or applications menu. You must click on desktop icons to start applications.
-* Always prefer using keyboard shortcuts rather than clicking, where possible.
-* If you see boxes with two letters in them, typing these letters will click that element. Use this instead of other shortcuts or clicking, where possible.
-* Some applications may take time to start or process actions, so you may need to wait and take successive screenshots to see the results of your actions. E.g. if you click on Firefox and a window doesn't open, try taking another screenshot.
-* Whenever you intend to move the cursor to click on an element like an icon, you should consult a screenshot to determine the coordinates of the element before moving the cursor.
-* If you tried clicking on a program or link but it failed to load, even after waiting, try adjusting your cursor position so that the tip of the cursor visually falls on the element that you want to click.
-* Make sure to click any buttons, links, icons, etc with the cursor tip in the center of the element. Don't click boxes on their edges unless asked.
-
-Window focus:
-* On macOS, clicking on a window that is not focused (e.g. behind another application) may only bring that window to the front without triggering the actual click on the element. If your click doesn't seem to have had an effect, take a screenshot to verify and click again — the window should now be focused and the second click will register.
-
-Using the crosshair:
-* Screenshots show a red crosshair at the current cursor position.
-* After clicking, check where the crosshair appears vs your target. If it missed, adjust coordinates proportionally to the distance - start with large adjustments and refine. Avoid small incremental changes when the crosshair is far from the target (distances are often further than you expect).
-* Consider display dimensions when estimating positions. E.g. if it's 90% to the bottom of the screen, the coordinates should reflect this.
-
-Finding and checking without screenshots (macOS, Windows):
-* Prefer ui_tree, find, click_text, wait_for and pixel over get_screenshot for locating and checking things: they answer in milliseconds as text, in the same screenshot coordinates. Take a screenshot when you need to see layout or images, or when they find nothing.
-* Example: {"action": "click_text", "text": "Export", "role": "button"}, then {"action": "wait_for", "text": "Export complete", "timeout": 30}.
-
-Doing a whole job in one call:
-* When you can predict the steps of a job, send them all as one run_script instead of one call per step: each call costs you seconds of round trip, while a script runs its steps in milliseconds each and stops with the reason and a ui_tree if anything goes wrong.
-
-Showing a person what you do (macOS, Windows):
-* show: true on any call draws an on-screen overlay for people watching or recording: a pink agent cursor that glides to each target before the click (~0.2 s per mouse action), click ripples, the keys and text being typed, and a plain-language caption of each step with its progress ("Step 4 of 5"). It never appears in what ui_tree, find, wait_for or pixel read. real_mouse_glide: true moves the real pointer smoothly instead of jumping. Leave both off unless asked; the server may also have them on by default.
-* When recording or demoing to a person, make it followable: pass show: true; a goal on run_script or run_sequence (one plain sentence, e.g. "open info.cern.ch and follow its 'Browse the first website' link"), shown as a banner for the whole run and as "Done: <goal>" at the end; a note on each step whose purpose isn't obvious from the action (e.g. "Clicking 'Browse the first website' to open the very first web page"); steps without one get a generated sentence ("Pressing ⌘L to jump to the address bar"); and pace_ms: ${demoPaceMs}, which pauses after each step so the caption can be read and holds the start and the result for ${defaultHoldMs} ms (hold_ms). The pauses don't count toward any timeout.`;
+const toolDescription = `Control this computer's mouse, keyboard and screen. Coordinates are screenshot pixels (the size get_screenshot returns).
+* Find and check things as text: ui_tree, find, click_text, wait_for and pixel answer in milliseconds without an image. Take a screenshot to see layout or images, or when they find nothing.
+* Do a whole job in one run_script; each call costs you seconds of round trip, a script's steps take milliseconds.
+* Prefer keyboard shortcuts to clicking. focus_app before typing into an app that may not be in front.
+* On macOS a click on a window that isn't in front may only bring it forward: if a click seems to do nothing, check and click again.
+* Screenshots mark the cursor with a red crosshair; if a click missed, correct by the whole distance to the target, not in small steps.
+* For people watching or recording, and only when asked: show: true draws an agent cursor, clicks, keys and step captions on screen; for a demo also give goal, a note per step and pace_ms: ${demoPaceMs}.`;
 
 const coordinateSchema = z
 	.array(z.number())
@@ -215,31 +181,32 @@ export function registerComputer(server: McpServer, memory = new MemoryStore(), 
 			inputSchema: z.object({
 				action: ActionEnum.describe(actionDescription),
 				coordinate: coordinateSchema.optional(),
-				text: z.string().optional().describe('Text to type or key command to execute. For find, click_text and wait_for: the text to look for (case-insensitive; exact matches rank above prefix, then contains)'),
-				start_coordinate: coordinateSchema.optional().describe('(x, y): Where a *_click_drag starts. Defaults to the current cursor position.'),
-				offset: z.array(z.number()).length(2).optional().describe('(dx, dy) in screenshot pixels: relative movement for mouse_move_relative; for click_text, click this far from the match\'s centre (a toolbar icon above its caption)'),
+				text: z.string().optional().describe('Text to type, keys to press, or for find/click_text/wait_for the text to look for (case-insensitive; exact beats prefix beats contains)'),
+				start_coordinate: coordinateSchema.optional().describe('Where a *_click_drag starts (default: the cursor)'),
+				offset: z.array(z.number()).length(2).optional().describe('(dx, dy): for mouse_move_relative; for click_text, click this far from the match\'s centre'),
 				duration: z.number().positive().max(10).optional().describe('Seconds, for hold_key and wait'),
-				sequence: sequenceSchema.optional().describe(sequenceDescription),
-				script: scriptSchema.optional().describe(scriptDescription),
+				// Loose here to keep the tool definition short; the handler checks the full schemas
+				sequence: z.object({tracks: z.array(z.array(z.looseObject({action: z.enum(stepActions)})))}).optional().describe(sequenceDescription),
+				script: z.array(z.looseObject({action: z.enum(scriptActions)})).optional().describe(scriptDescription),
 				workflow: z.string().optional().describe('For run_script: run a saved workflow (see the memory tool) instead of script'),
 				params: z.record(z.string(), z.string()).optional().describe('For run_script with workflow: values for its {{placeholders}}'),
 				on_fail_screenshot: z.boolean().optional().describe('For run_script: if it fails, also return a small screenshot'),
-				app: z.string().optional().describe('For ui_tree, find, click_text, wait_for, focus_app: app name (e.g. "Google Chrome", "Finder", "Roblox Studio") to look in instead of the frontmost app'),
-				window: z.string().optional().describe('For ui_tree, find, click_text, wait_for: read the window whose title contains this, instead of the focused one'),
-				role: z.string().optional().describe('For find, click_text, wait_for: only match elements of this Accessibility role, e.g. "button", "link", "textfield", "checkbox", "menuitem" (Accessibility only, so no OCR fallback)'),
-				index: z.number().int().min(0).optional().describe('For click_text: which of find\'s matches to click (0 = first), when several match'),
-				button: z.enum(['left', 'right', 'middle', 'double']).optional().describe('For click_text: mouse button, or "double" for a double click. Default left'),
-				gone: z.boolean().optional().describe('For wait_for with text: wait until the text is no longer shown'),
+				app: z.string().optional().describe('App to read or focus instead of the frontmost one, e.g. "Google Chrome", "Roblox Studio"'),
+				window: z.string().optional().describe('Read the window whose title contains this'),
+				role: z.string().optional().describe('Only match this Accessibility role: "button", "link", "textfield", "checkbox", "menuitem"… (no OCR then)'),
+				index: z.number().int().min(0).optional().describe('For click_text: which match to click (0 = first)'),
+				button: z.enum(['left', 'right', 'middle', 'double']).optional().describe('For click_text (default left)'),
+				gone: z.boolean().optional().describe('For wait_for and assert: the text must be absent'),
 				change: z.object({
-					region: z.array(z.number()).length(4).optional().describe('[x, y, width, height] in screenshot pixels; default the whole screen'),
-				}).strict().optional().describe('For wait_for: wait until the pixels in region change'),
-				timeout: z.number().positive().max(120).optional().describe('For wait_for: seconds to wait before giving up (default 10, max 120)'),
-				show: z.boolean().optional().describe('Show what this call does on screen for people watching or recording (macOS, Windows): agent cursor, click ripples, key HUD, step captions. Adds a ~0.2 s glide before each mouse action. Default: the server\'s COMPUTER_USE_MCP_OVERLAY setting (off unless set)'),
-				real_mouse_glide: z.boolean().optional().describe('Move the real pointer smoothly to each target instead of jumping. Default: COMPUTER_USE_MCP_GLIDE (off unless set)'),
-				goal: z.string().max(200).optional().describe('For run_script and run_sequence, with the overlay on: what the whole run is for, in one plain sentence. Shown as a banner at the top for the whole run, then as "Done: <goal>"'),
-				note: z.string().max(200).optional().describe('With the overlay on: a plain-language caption for this action or run_sequence, instead of the generated one'),
-				pace_ms: z.number().min(0).max(maxPaceMs).optional().describe(`Demo pace: pause this long after each step (or after a single action) so a person can read the caption; ${demoPaceMs} suits recordings. Pauses don't count toward timeouts. Default: COMPUTER_USE_MCP_PACE_MS (off unless set)`),
-				hold_ms: z.number().min(0).max(maxHoldMs).optional().describe(`For run_script and run_sequence: hold the start (goal and starting screen) and the end (the result) this long. Default: COMPUTER_USE_MCP_HOLD_MS, else ${defaultHoldMs} when pace_ms is set, else 0`),
+					region: z.array(z.number()).length(4).optional().describe('[x, y, width, height]; default the whole screen'),
+				}).strict().optional().describe('For wait_for: wait until pixels change'),
+				timeout: z.number().positive().max(120).optional().describe('For wait_for: seconds (default 10)'),
+				show: z.boolean().optional().describe('Draw this call on screen for people watching (agent cursor, clicks, keys, captions); ~0.2 s per mouse action. Off unless asked'),
+				real_mouse_glide: z.boolean().optional().describe('Move the real pointer smoothly instead of jumping'),
+				goal: z.string().max(200).optional().describe('With show: one sentence on what a run_script/run_sequence is for, shown as a banner'),
+				note: z.string().max(200).optional().describe('With show: this action\'s caption'),
+				pace_ms: z.number().min(0).max(maxPaceMs).optional().describe(`With show: pause after each step so captions can be read (${demoPaceMs} for demos)`),
+				hold_ms: z.number().min(0).max(maxHoldMs).optional().describe(`With show: hold the start and the result this long (default ${defaultHoldMs} when pace_ms is set)`),
 			}).strict(),
 			// Note: No outputSchema because this tool returns varying content types including images
 			annotations: {
@@ -290,6 +257,13 @@ export function registerComputer(server: McpServer, memory = new MemoryStore(), 
 			}
 
 			if (a.action === 'run_sequence' && a.sequence) {
+				const parsed = sequenceSchema.safeParse(a.sequence);
+				if (!parsed.success) {
+					const issue = parsed.error.issues[0];
+					throw new Error(`sequence.${issue?.path.join('.') ?? ''}: ${issue?.message ?? 'invalid'}`);
+				}
+
+				a.sequence = parsed.data;
 				return runSequenceShown(a, space, show, {goal, pace});
 			}
 
