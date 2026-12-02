@@ -2,12 +2,22 @@ import {mkdtempSync, rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {
-	afterEach, beforeEach, describe, expect, it,
+	afterAll, afterEach, beforeAll, beforeEach, describe, expect, it,
 } from 'vitest';
 import {
 	describeSteps, Learner, looksLikeCredential, parameterize, redactSecrets,
 } from './learning.js';
 import {buildInstructions, MemoryStore, maxRecent} from './memory.js';
+import {getKeyStyle, setKeyStyle} from './overlay.js';
+
+// Captions name keys in the platform's style; these expectations are written in the Mac one
+const platformStyle = getKeyStyle();
+beforeAll(() => {
+	setKeyStyle('mac');
+});
+afterAll(() => {
+	setKeyStyle(platformStyle);
+});
 
 const script = [
 	{action: 'key', text: 'cmd+l'},
