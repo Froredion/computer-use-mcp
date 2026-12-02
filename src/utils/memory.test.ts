@@ -135,10 +135,17 @@ describe('buildInstructions', () => {
 			listNotes: () => [{app: 'Finder', notes: ['n1'], changed: 0}],
 		};
 		const text = buildInstructions(fake);
-		expect(text.indexOf('- b:')).toBeLessThan(text.indexOf('- a:'));
-		expect(text.indexOf('- a:')).toBeLessThan(text.indexOf('- c:'));
-		expect(text).toMatch(/failed last time/);
+		expect(text).toMatch(/Other: b \(does b\); a \(does a\); c \(does c; failed last time, check it\)/);
 		expect(text).toMatch(/Finder:\n- n1/);
+	});
+
+	it('lists workflows before notes, so a long note list never buries one', () => {
+		const fake = {
+			listWorkflows: () => [workflow('chrome.open_url', {app: 'Google Chrome'}), workflow('studio.publish', {app: 'Roblox Studio', runs: 3})],
+			listNotes: () => [{app: 'Google Chrome', notes: ['cmd+l'], changed: 5}, {app: 'Roblox Studio', notes: ['use OCR'], changed: 1}],
+		};
+		const text = buildInstructions(fake);
+		expect(text).toMatch(/Saved workflows[^\n]*\nRoblox Studio: studio\.publish \(does studio\.publish\)\nGoogle Chrome: chrome\.open_url \(does chrome\.open_url\)[^]*Notes about apps:\nGoogle Chrome:\n- cmd\+l\nRoblox Studio:\n- use OCR/);
 	});
 
 	it('stays within budget and names what it left out', () => {
@@ -146,7 +153,7 @@ describe('buildInstructions', () => {
 			listWorkflows: () => Array.from({length: 50}, (_, i) => workflow(`w${i}`)),
 			listNotes: () => [{app: 'Big', notes: ['x'.repeat(500)], changed: 0}],
 		};
-		const text = buildInstructions(fake, 300);
+		const text = buildInstructions(fake, 120);
 		expect(text).toMatch(/and \d+ more/);
 		expect(text).toMatch(/Also notes for: Big/);
 	});

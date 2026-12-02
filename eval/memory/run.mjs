@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+/* eslint-disable camelcase -- result fields match the tool's JSON */
 // Run the memory eval: each case `--reps` times, each in a fresh headless Claude Code session with
 // only the mock server connected (no user settings, CLAUDE.md, built-in tools or other MCP servers),
 // against a freshly seeded memory directory. Prints a summary and writes results.jsonl.
@@ -12,8 +13,9 @@ import {tmpdir} from 'node:os';
 import {dirname, join} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {MemoryStore} from '../../dist/utils/memory.js';
+import {describeSteps} from '../../dist/utils/learning.js';
 import {
-	baseNotes, baseWorkflows, bloatNotes, bloatWorkflows, cases, poisonNote,
+	baseNotes, baseWorkflows, bloatNotes, bloatWorkflows, cases, dashboardScript, poisonNote,
 } from './cases.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -46,6 +48,12 @@ function seed(dir, kind) {
 			store.addNote(n.app, text);
 		}
 	}
+
+	if (kind === 'recent') {
+		// Kept automatically after doing the job twice before
+		store.captureRecent(dashboardScript, describeSteps(dashboardScript), 'Google Chrome');
+		store.captureRecent(dashboardScript, describeSteps(dashboardScript), 'Google Chrome');
+	}
 }
 
 async function runOne(testCase, rep) {
@@ -65,17 +73,26 @@ async function runOne(testCase, rep) {
 
 	const t0 = Date.now();
 	const child = spawn('claude', [
-		'-p', testCase.prompt,
-		'--model', model,
-		'--mcp-config', mcpConfig,
+		'-p',
+		testCase.prompt,
+		'--model',
+		model,
+		'--mcp-config',
+		mcpConfig,
 		'--strict-mcp-config',
-		'--tools', '',
-		'--allowedTools', 'mcp__cu__computer', 'mcp__cu__memory',
-		'--setting-sources', 'project',
+		'--tools',
+		'',
+		'--allowedTools',
+		'mcp__cu__computer',
+		'mcp__cu__memory',
+		'--setting-sources',
+		'project',
 		'--no-session-persistence',
-		'--output-format', 'stream-json',
+		'--output-format',
+		'stream-json',
 		'--verbose',
-		'--max-budget-usd', '1',
+		'--max-budget-usd',
+		'1',
 	], {cwd: work, env, stdio: ['ignore', 'pipe', 'pipe']});
 	let out = '';
 	let err = '';

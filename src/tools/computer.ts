@@ -30,6 +30,7 @@ import {
 } from '../utils/script.js';
 import {assertPerceptionSupported} from '../utils/perceptionHelper.js';
 import {fillParams, MemoryStore} from '../utils/memory.js';
+import {Learner} from '../utils/learning.js';
 import {overlay, overlaySettings} from '../utils/overlay.js';
 import {Presenter} from '../utils/presenter.js';
 import {
@@ -200,7 +201,7 @@ const coordinateSchema = z
 	.length(2)
 	.describe('(x, y): The x (pixels from the left edge) and y (pixels from the top edge) coordinates');
 
-export function registerComputer(server: McpServer, memory = new MemoryStore()): void {
+export function registerComputer(server: McpServer, memory = new MemoryStore(), learner = new Learner()): void {
 	// With the overlay on by default, start its helper now, so the first call's events aren't lost to its start-up
 	if (overlaySettings({}).show) {
 		overlay.ensure();
@@ -281,7 +282,11 @@ export function registerComputer(server: McpServer, memory = new MemoryStore()):
 					memory.recordRun(saved.name, result.ok);
 				}
 
-				return scriptResultToTool(saved ? {...result, workflow: saved.name} : result);
+				const kept = learner.afterScript(script as unknown[], result, {workflow: saved?.name});
+				return withAppMemory(
+					scriptResultToTool({...result, ...(saved ? {workflow: saved.name} : {}), ...kept}),
+					learner.firstUse(saved?.app ?? learner.currentApp),
+				);
 			}
 
 			if (a.action === 'run_sequence' && a.sequence) {
@@ -299,7 +304,14 @@ export function registerComputer(server: McpServer, memory = new MemoryStore()):
 			show.caption(narrate(a), {ttl: 1.5 + (pace.paceMs / 1000)});
 			const result = await performAction(a, space, show);
 			await sleep(pace.paceMs);
-			return result;
+			if ((a.action === 'find' || a.action === 'click_text') && result.structuredContent) {
+				learner.afterFind(result.structuredContent, a.app);
+			}
+
+			// The app this call read: named, or the one ui_tree/find reports
+			const read = a.app ?? (a.action === 'ui_tree' ? /^app "([^"]+)"/.exec(String(result.content[0]?.type === 'text' ? result.content[0].text : ''))?.[1] : undefined)
+				?? (typeof result.structuredContent?.app === 'string' ? result.structuredContent.app : undefined);
+			return withAppMemory(result, learner.firstUse(read));
 		},
 	);
 }
@@ -831,7 +843,12 @@ function scriptDeps(space: ScreenSpace, show: Presenter, {goal, pace}: {goal: st
 }
 
 /** The JSON summary first, then any ui_tree text (kept out of the JSON so it reads as plain lines), then the screenshot. */
-function scriptResultToTool(r: ScriptResult & {workflow?: string}): CallToolResult {
+/** Add what's saved for an app (see Learner.firstUse) to a result, as its own text block. */
+function withAppMemory(result: CallToolResult, text: string | undefined): CallToolResult {
+	return text ? {...result, content: [...result.content, {type: 'text', text}]} : result;
+}
+
+function scriptResultToTool(r: ScriptResult & {workflow?: string; kept_as?: string}): CallToolResult {
 	const {
 		trees, fail_tree: failTree, fail_screenshot: shot, ...summary
 	} = r;

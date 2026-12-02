@@ -1,13 +1,14 @@
 #!/usr/bin/env node
-// The real computer-use-mcp server (real tool descriptions, instructions, memory tool and store),
-// with the computer tool's actions faked so an eval never touches the screen. Every call is
-// appended to $EVAL_LOG as one JSON line. $EVAL_CASE names a case in cases.mjs, whose `screen`
+/* eslint-disable camelcase -- result fields match the tool's JSON */
+// The real computer-use-mcp server (real tool descriptions, instructions, memory tool, store and
+// learner), with the computer tool's actions faked so an eval never touches the screen. Every call
+// is appended to $EVAL_LOG as one JSON line. $EVAL_CASE names a case in cases.mjs, whose `screen`
 // supplies what the fake screen answers.
 import {appendFileSync} from 'node:fs';
 import {StdioServerTransport} from '@modelcontextprotocol/sdk/server/stdio.js';
 import {createServer} from '../../dist/index.js';
-import {fillParams, MemoryStore} from '../../dist/utils/memory.js';
-import {loadFleet} from '../../dist/utils/fleet.js';
+import {fillParams} from '../../dist/utils/memory.js';
+import {Learner} from '../../dist/utils/learning.js';
 import {cases} from './cases.mjs';
 
 const log = (entry) => appendFileSync(process.env.EVAL_LOG, `${JSON.stringify({t: Date.now(), ...entry})}\n`);
@@ -17,10 +18,26 @@ if (!testCase) {
 }
 
 const screen = testCase.screen ?? {};
-const memory = new MemoryStore(process.env.COMPUTER_USE_MCP_MEMORY_DIR, loadFleet());
 const text = (s) => ({content: [{type: 'text', text: typeof s === 'string' ? s : JSON.stringify(s)}]});
 const fail = (s) => ({...text(s), isError: true});
 let calls = 0;
+
+let learner;
+let memory;
+const server = createServer((store) => {
+	memory = store;
+	learner = new Learner(store);
+	return learner;
+});
+
+/** The app the fake screen shows. */
+const screenApp = () => /^app "([^"]+)"/.exec(screen.tree ?? '')?.[1] ?? 'Google Chrome';
+
+/** Like the real server: the first use of an app this session adds what's saved for it. */
+function withApp(result, app) {
+	const extra = learner.firstUse(app);
+	return extra ? {...result, content: [...result.content, {type: 'text', text: extra}]} : result;
+}
 
 /**
  * What a find/wait_for/click_text sees: the first screen.finds entry whose key the text contains. Unless
@@ -28,7 +45,11 @@ let calls = 0;
  * actions did (a check after a workflow sees its result) and runs stay short.
  */
 const lookup = (t = '') => Object.entries(screen.finds ?? {}).find(([k]) => t.toLowerCase().includes(k.toLowerCase()))?.[1]
-	?? (screen.strict || !t ? undefined : {source: 'ax', text: t, match: 'exact', role: 'statictext', center: [640, 360], box: [560, 350, 160, 20]});
+	?? (screen.strict || !t
+		? undefined
+		: {
+			source: 'ax', text: t, match: 'exact', role: 'statictext', center: [640, 360], box: [560, 350, 160, 20],
+		});
 
 function runSteps(steps) {
 	const records = [];
@@ -42,7 +63,10 @@ function runSteps(steps) {
 				};
 			}
 
-			records.push({i, action: s.action, ms: 40, ...(s.action === 'find' && hit ? {result: {matches: [hit]}} : {})});
+			const result = hit && s.action === 'find' ? {matches: [hit]} : (hit && s.action === 'click_text' ? {clicked: hit} : undefined);
+			records.push({
+				i, action: s.action, ms: 40, ...(result ? {result} : {}),
+			});
 		} else {
 			records.push({i, action: s.action, ms: s.action === 'wait' ? Math.round((s.duration ?? 0) * 1000) : 15});
 		}
@@ -72,27 +96,48 @@ function fakeComputer(a) {
 				}
 
 				memory.recordRun(w.name, true);
-				return text({...runSteps(w.steps), workflow: w.name});
+				const replayed = runSteps(w.steps);
+				learner.afterScript(w.steps, replayed, {workflow: w.name});
+				return withApp(text({...replayed, workflow: w.name}), w.app);
 			}
 
 			if (!Array.isArray(a.script)) {
 				return fail('script ([step, ...]) or workflow required for run_script');
 			}
 
-			return text(runSteps(a.script));
+			const ran = runSteps(a.script);
+			const kept = learner.afterScript(a.script, ran);
+			return withApp(text({...ran, ...kept}), a.script.find((x) => x?.app)?.app ?? learner.currentApp);
 		}
 
-		case 'ui_tree':
-			return text(screen.tree ?? `app ${JSON.stringify(a.app ?? 'Google Chrome')} | window "Untitled" 1440x900 | 3 of 40 elements shown\nwindow "Untitled" @720,450 1440x900\ntextfield "Address and search bar" @520,62 900x28\ntext "Page content" @640,360 160x20`);
+		case 'ui_tree': {
+			const app = a.app ?? screenApp();
+			learner.currentApp = app;
+			return withApp(text(screen.tree ?? `app ${JSON.stringify(app)} | window "Untitled" 1440x900 | 3 of 40 elements shown\nwindow "Untitled" @720,450 1440x900\ntextfield "Address and search bar" @520,62 900x28\ntext "Page content" @640,360 160x20`), app);
+		}
+
 		case 'find': {
 			const hit = lookup(a.text);
-			return text({matches: hit ? [hit] : [], searched: ['ax', 'ocr'], ms: 60});
+			const found = {
+				matches: hit ? [hit] : [], searched: ['ax', 'ocr'], app: a.app ?? screenApp(), ms: 60,
+			};
+			learner.afterFind(found, a.app);
+			return withApp(text(found), found.app);
 		}
 
 		case 'click_text':
 		case 'wait_for': {
 			const hit = lookup(a.text);
-			return hit ? text({clicked: hit, method: 'mouse', ms: 50}) : fail(`No element with text "${a.text}" found (searched the Accessibility tree and on-screen text)`);
+			if (!hit) {
+				return fail(`No element with text "${a.text}" found (searched the Accessibility tree and on-screen text)`);
+			}
+
+			const app = a.app ?? screenApp();
+			if (a.action === 'click_text') {
+				learner.afterFind({clicked: hit, app}, a.app);
+			}
+
+			return withApp(text(a.action === 'click_text' ? {clicked: hit, method: 'mouse', ms: 50} : {met: 'found', match: hit, elapsed_ms: 120}), app);
 		}
 
 		case 'get_screenshot':
@@ -102,12 +147,13 @@ function fakeComputer(a) {
 	}
 }
 
-const server = createServer();
 const tools = server._registeredTools;
 const realMemory = tools.memory.handler;
 tools.computer.handler = async (args) => {
 	const result = fakeComputer(args);
-	log({tool: 'computer', args, result: result.content[0].text.slice(0, 400), error: Boolean(result.isError)});
+	log({
+		tool: 'computer', args, result: result.content.map((c) => c.text).join('\n---\n').slice(0, 2000), error: Boolean(result.isError),
+	});
 	return result;
 };
 
@@ -119,7 +165,9 @@ tools.memory.handler = async (args, extra) => {
 		result = fail(error.message);
 	}
 
-	log({tool: 'memory', args, result: result.content?.[0]?.text?.slice(0, 400), error: Boolean(result.isError)});
+	log({
+		tool: 'memory', args, result: result.content?.[0]?.text?.slice(0, 400), error: Boolean(result.isError),
+	});
 	return result;
 };
 
