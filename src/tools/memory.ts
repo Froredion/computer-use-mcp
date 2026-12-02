@@ -57,10 +57,10 @@ export function registerMemory(server: McpServer, store = new MemoryStore()): vo
 
 					const params = a.params ?? {};
 					checkWorkflowSteps(a.steps, params);
-					const {replaced} = store.saveWorkflow({
+					const saved = store.saveWorkflow({
 						name: a.name, description: a.description, app: a.app, params, steps: a.steps,
 					});
-					return jsonResult({saved: a.name, replaced, steps: a.steps.length});
+					return jsonResult({saved: a.name, ...saved, steps: a.steps.length});
 				}
 
 				case 'get_workflow': {
@@ -101,13 +101,17 @@ export function registerMemory(server: McpServer, store = new MemoryStore()): vo
 						throw new Error('forget_note needs app');
 					}
 
-					return jsonResult({removed: store.forgetNotes(a.app, a.text)});
+					const result = store.forgetNotes(a.app, a.text);
+					return jsonResult(result.fleet_kept
+						? {...result, note: 'Notes shared by the fleet memory are read-only here; remove them there.'}
+						: result);
 				}
 
 				case 'list': {
 					return jsonResult({
 						dir: store.dir,
-						workflows: store.listWorkflows().map(workflowLine),
+						...(store.fleet ? {fleet: `${store.fleet.source}${store.fleet.version ? ` (version ${store.fleet.version})` : ''}, read-only`} : {}),
+						workflows: store.listWorkflows().map((w) => `${workflowLine(w)}${w.source === 'fleet' ? ' (fleet)' : ''}`),
 						notes: store.listNotes().map((n) => ({app: n.app, notes: n.notes.length})),
 					});
 				}

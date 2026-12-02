@@ -101,9 +101,9 @@ describe('notes', () => {
 		expect(store.addNote('roblox studio', 'explorer has no ax text; use ocr')).toEqual({added: false, count: 1});
 		store.addNote('Roblox Studio', 'Publish is File > Publish to Roblox (alt+p)');
 		expect(store.getNotes('ROBLOX STUDIO')).toEqual({app: 'Roblox Studio', notes: ['Explorer has no AX text; use OCR', 'Publish is File > Publish to Roblox (alt+p)']});
-		expect(store.forgetNotes('Roblox Studio', 'publish')).toBe(1);
+		expect(store.forgetNotes('Roblox Studio', 'publish')).toEqual({removed: 1});
 		expect(store.listNotes().map((n) => n.notes.length)).toEqual([1]);
-		expect(store.forgetNotes('Roblox Studio')).toBe(1);
+		expect(store.forgetNotes('Roblox Studio')).toEqual({removed: 1});
 		expect(store.getNotes('Roblox Studio')).toBeUndefined();
 	});
 

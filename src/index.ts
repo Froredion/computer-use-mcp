@@ -1,10 +1,11 @@
 // Library exports for programmatic usage
 import {McpServer} from '@modelcontextprotocol/sdk/server/mcp.js';
 import {registerAll} from './tools/index.js';
-import {buildInstructions, MemoryStore} from './utils/memory.js';
+import {buildInstructions, MemoryStore, memoryDir} from './utils/memory.js';
+import {loadFleet} from './utils/fleet.js';
 
 export function createServer(): McpServer {
-	const memory = new MemoryStore();
+	const memory = new MemoryStore(memoryDir(), loadFleet());
 	const server = new McpServer(
 		{
 			name: 'computer-use-mcp',

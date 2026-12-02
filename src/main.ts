@@ -18,6 +18,7 @@ import {StdioServerTransport} from '@modelcontextprotocol/sdk/server/stdio.js';
 import {StreamableHTTPServerTransport} from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import express from 'express';
 import {createServer} from './index.js';
+import {bundleFromDir, refreshFleet} from './utils/fleet.js';
 
 function setupSignalHandlers(cleanup: () => Promise<void>): void {
 	process.on('SIGINT', async () => {
@@ -31,6 +32,24 @@ function setupSignalHandlers(cleanup: () => Promise<void>): void {
 }
 
 (async () => {
+	// `computer-use-mcp memory-bundle DIR [VERSION]`: print a fleet memory bundle to serve over HTTP
+	if (process.argv[2] === 'memory-bundle') {
+		const dir = process.argv[3];
+		if (!dir) {
+			console.error('usage: computer-use-mcp memory-bundle DIR [VERSION]');
+			process.exit(2);
+		}
+
+		process.stdout.write(`${JSON.stringify(bundleFromDir(dir, process.argv[4]), null, '\t')}\n`);
+		return;
+	}
+
+	// A fleet memory served over HTTP is fetched once here and cached; sessions read the cache
+	const fleetStatus = await refreshFleet();
+	if (fleetStatus) {
+		console.error(`computer-use-mcp: ${fleetStatus}`);
+	}
+
 	const transport = process.env.MCP_TRANSPORT || 'stdio';
 
 	if (transport === 'stdio') {
