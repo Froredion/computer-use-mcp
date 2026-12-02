@@ -12,7 +12,7 @@ import {execFileSync} from 'node:child_process';
 import sharp from 'sharp';
 import {toKeys} from '../utils/xdotoolStringToKeys.js';
 import {jsonResult} from '../utils/response.js';
-import {grabScreen} from '../utils/screenshot.js';
+import {encodeScreenshot, grabScreen} from '../utils/screenshot.js';
 import {
 	getApiImageSize, getSizeToApiScale, toLogicalPoint, type ScreenSpace,
 } from '../utils/scaling.js';
@@ -640,63 +640,15 @@ async function performAction(args: ActionArgs, space: ScreenSpace, show: Present
 			// Get cursor position in logical coordinates
 			const cursorPos = await mouse.getPosition();
 
-			// Capture the entire screen (may be at physical resolution, e.g. Retina or Windows display scaling)
+			// Capture the entire screen (may be at physical resolution, e.g. Retina or Windows display scaling),
+			// then resize it into API image space, so its pixels line up with the coordinates we scale back up
 			const image = await grabScreen();
+			const {width: imageWidth, height: imageHeight} = getApiImageSize(await screen.width(), await screen.height());
 
-			// Then resize into API image space, so its pixels line up with the coordinates we scale back up
-			const apiSize = getApiImageSize(await screen.width(), await screen.height());
-			if (image.getWidth() !== apiSize.width || image.getHeight() !== apiSize.height) {
-				image.resize(apiSize.width, apiSize.height);
-			}
-
-			// Calculate cursor position in API image coordinates
-			// cursor is in logical coords, need to convert to API image coords
-			const cursorInImageX = Math.floor(cursorPos.x / scale);
-			const cursorInImageY = Math.floor(cursorPos.y / scale);
-
-			// Draw a crosshair at cursor position (red color)
-			const crosshairSize = 20;
-			const crosshairColor = 0xFF0000FF; // Red with full opacity (RGBA)
-			const imageWidth = image.getWidth();
-			const imageHeight = image.getHeight();
-
-			// Draw horizontal line
-			for (let x = Math.max(0, cursorInImageX - crosshairSize); x <= Math.min(imageWidth - 1, cursorInImageX + crosshairSize); x++) {
-				if (cursorInImageY >= 0 && cursorInImageY < imageHeight) {
-					image.setPixelColor(crosshairColor, x, cursorInImageY);
-					// Make it thicker
-					if (cursorInImageY > 0) {
-						image.setPixelColor(crosshairColor, x, cursorInImageY - 1);
-					}
-
-					if (cursorInImageY < imageHeight - 1) {
-						image.setPixelColor(crosshairColor, x, cursorInImageY + 1);
-					}
-				}
-			}
-
-			// Draw vertical line
-			for (let y = Math.max(0, cursorInImageY - crosshairSize); y <= Math.min(imageHeight - 1, cursorInImageY + crosshairSize); y++) {
-				if (cursorInImageX >= 0 && cursorInImageX < imageWidth) {
-					image.setPixelColor(crosshairColor, cursorInImageX, y);
-					// Make it thicker
-					if (cursorInImageX > 0) {
-						image.setPixelColor(crosshairColor, cursorInImageX - 1, y);
-					}
-
-					if (cursorInImageX < imageWidth - 1) {
-						image.setPixelColor(crosshairColor, cursorInImageX + 1, y);
-					}
-				}
-			}
-
-			// Get PNG buffer from Jimp
-			const pngBuffer = await image.getBufferAsync('image/png');
-
-			// Compress PNG using sharp, to fit size limits
-			const optimizedBuffer = await sharp(pngBuffer)
-				.png({quality: 80, compressionLevel: 9})
-				.toBuffer();
+			// The cursor is in logical coordinates; mark it in API image coordinates
+			const optimizedBuffer = await encodeScreenshot(image, imageWidth, imageHeight, {
+				x: Math.floor(cursorPos.x / scale), y: Math.floor(cursorPos.y / scale),
+			});
 
 			// Convert optimized buffer to base64
 			const base64Data = optimizedBuffer.toString('base64');
@@ -726,8 +678,11 @@ async function performAction(args: ActionArgs, space: ScreenSpace, show: Present
 /** A small JPEG of the screen, for a failed run_script that asked for one. */
 async function smallScreenshot(): Promise<{data: string; mimeType: string}> {
 	const image = await grabScreen();
-	const png = await image.getBufferAsync('image/png');
-	const jpeg = await sharp(png).resize({width: 800, withoutEnlargement: true}).jpeg({quality: 60}).toBuffer();
+	const jpeg = await sharp(image.data, {raw: {width: image.width, height: image.height, channels: 4}})
+		.resize({width: 800, withoutEnlargement: true})
+		.removeAlpha()
+		.jpeg({quality: 60})
+		.toBuffer();
 	return {data: jpeg.toString('base64'), mimeType: 'image/jpeg'};
 }
 

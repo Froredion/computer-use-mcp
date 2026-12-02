@@ -1,11 +1,12 @@
-import {screen, imageToJimp} from '@nut-tree-fork/nut-js';
+import {screen} from '@nut-tree-fork/nut-js';
 import {execFileSync} from 'node:child_process';
 import {readFileSync, unlinkSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
-import Jimp from 'jimp';
+import sharp from 'sharp';
 
-type JimpImage = ReturnType<typeof imageToJimp>;
+/** A screen capture as tightly packed RGBA pixels. */
+export type RawImage = {data: Buffer; width: number; height: number};
 
 type Fallback = {
 	name: string;
@@ -86,11 +87,12 @@ function errorMessage(error: unknown): string {
 	return message.replace(/\.$/, '');
 }
 
-async function captureWithFallback(fallback: Fallback): Promise<JimpImage> {
+async function captureWithFallback(fallback: Fallback): Promise<RawImage> {
 	const outPath = join(tmpdir(), `computer-use-mcp-${process.pid}-${Date.now()}.png`);
 	try {
 		fallback.capture(outPath);
-		return (await Jimp.read(readFileSync(outPath))) as unknown as JimpImage;
+		const {data, info} = await sharp(readFileSync(outPath)).ensureAlpha().raw().toBuffer({resolveWithObject: true});
+		return {data, width: info.width, height: info.height};
 	} finally {
 		try {
 			unlinkSync(outPath);
@@ -100,15 +102,42 @@ async function captureWithFallback(fallback: Fallback): Promise<JimpImage> {
 	}
 }
 
+/** nut-js's capture as packed RGBA: it is BGRA (on Windows and macOS), possibly with padded rows. */
+async function grabWithNut(): Promise<RawImage> {
+	const image = await screen.grab();
+	const {width, height, byteWidth} = image;
+	const rgb = image.data;
+	// ColorMode.BGR
+	const swap = image.colorMode === 0;
+	const out = Buffer.allocUnsafe(width * height * 4);
+	for (let y = 0; y < height; y++) {
+		const row = y * byteWidth;
+		const dst = y * width * 4;
+		if (!swap) {
+			rgb.copy(out, dst, row, row + (width * 4));
+			continue;
+		}
+
+		for (let x = 0; x < width * 4; x += 4) {
+			out[dst + x] = rgb[row + x + 2]!;
+			out[dst + x + 1] = rgb[row + x + 1]!;
+			out[dst + x + 2] = rgb[row + x]!;
+			out[dst + x + 3] = 255;
+		}
+	}
+
+	return {data: out, width, height};
+}
+
 /**
  * Grab the primary display, falling back to a platform-native capture tool if nut-js fails.
  * The image may be at physical resolution (Retina, Windows display scaling), so callers should
  * resize it into their own coordinate space rather than assume it matches the logical size.
  */
-export async function grabScreen(): Promise<JimpImage> {
+export async function grabScreen(): Promise<RawImage> {
 	let nutError: unknown;
 	try {
-		return imageToJimp(await screen.grab());
+		return await grabWithNut();
 	} catch (error) {
 		nutError = error;
 	}
@@ -127,5 +156,52 @@ export async function grabScreen(): Promise<JimpImage> {
 			`${fallback.name} fallback: ${errorMessage(fallbackError)}.`,
 			fallback.hint,
 		].filter(Boolean).join(' '));
+	}
+}
+
+/**
+ * Encode a capture for the model: resized to `width` x `height` (API image space), with a red
+ * crosshair at `cursor` (in that space) if given. PNG with a palette, quantised fast (effort 1, no
+ * dithering): text stays crisp, the size is about a lossless PNG's quarter, and it takes ~150 ms
+ * for a 1388x868 image rather than the ~1 s the default quantiser effort took.
+ */
+export async function encodeScreenshot(image: RawImage, width: number, height: number, cursor?: {x: number; y: number}): Promise<Buffer> {
+	const small = await sharp(image.data, {raw: {width: image.width, height: image.height, channels: 4}})
+		.resize(width, height, {fit: 'fill'})
+		.removeAlpha()
+		.raw()
+		.toBuffer();
+	if (cursor) {
+		drawCrosshair(small, width, height, cursor.x, cursor.y);
+	}
+
+	return sharp(small, {raw: {width, height, channels: 3}})
+		.png({
+			palette: true, quality: 80, effort: 1, dither: 0,
+		})
+		.toBuffer();
+}
+
+/** A red crosshair, 41 px across and 3 px thick, into packed RGB pixels. */
+export function drawCrosshair(rgb: Buffer, width: number, height: number, cx: number, cy: number): void {
+	const size = 20;
+	const set = (x: number, y: number) => {
+		if (x >= 0 && x < width && y >= 0 && y < height) {
+			const i = ((y * width) + x) * 3;
+			rgb[i] = 255;
+			rgb[i + 1] = 0;
+			rgb[i + 2] = 0;
+		}
+	};
+
+	if (cx < 0 || cx >= width || cy < 0 || cy >= height) {
+		return;
+	}
+
+	for (let d = -size; d <= size; d++) {
+		for (const t of [-1, 0, 1]) {
+			set(cx + d, cy + t);
+			set(cx + t, cy + d);
+		}
 	}
 }
