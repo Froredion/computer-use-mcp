@@ -1,7 +1,7 @@
 import {describe, it, expect} from 'vitest';
 import {
 	changedPixels, clickPoint, findInOcr, findInTree, formatTree, intersect, matchKind, mergeOcrFallback, normalizeText, pickMatch,
-	pressTarget, rankMatches, regionToLogical, roleMatches, thumbWidth, toScreenshotBox, wantsOcrFallback, type AxNode, type Match,
+	pressTarget, rankMatches, regionToLogical, roleMatches, thumbWidth, toScreenshotBox, wantsOcrFallback, withoutStrayLetters, type AxNode, type Match,
 } from './perception.js';
 
 const screen = {
@@ -128,6 +128,26 @@ describe('findInOcr', () => {
 			source: 'ocr', match: 'exact', rect: {x: 10, y: 100}, confidence: 0.5,
 		});
 		expect(matches[1]).toMatchObject({match: 'contains', rect: {x: 150, w: 50}});
+	});
+
+	it('takes a label read with its icon as a stray letter as exact, boxed by the label', () => {
+		const lines = [{
+			text: 'n Sign in', conf: 1, x: 100, y: 10, w: 90, h: 20, mx: 120, my: 10, mw: 70, mh: 20,
+		}];
+		expect(findInOcr(lines, 'Sign in')[0]).toMatchObject({match: 'exact', rect: {x: 120, w: 70}});
+		// A real word next to it isn't dropped
+		expect(findInOcr([{...lines[0]!, text: 'Please Sign in'}], 'Sign in')[0]).toMatchObject({match: 'contains'});
+	});
+});
+
+describe('withoutStrayLetters', () => {
+	it('drops one stray letter at either end, not digits or real words', () => {
+		expect(withoutStrayLetters('n Sign in')).toBe('Sign in');
+		expect(withoutStrayLetters('Save Q')).toBe('Save');
+		expect(withoutStrayLetters('Step 2')).toBe('Step 2');
+		expect(withoutStrayLetters('A')).toBe('A');
+		expect(withoutStrayLetters('x Close x')).toBe('Close');
+		expect(withoutStrayLetters('Sign in')).toBe('Sign in');
 	});
 });
 

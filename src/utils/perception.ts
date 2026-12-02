@@ -298,13 +298,38 @@ export function pressTarget(nodes: AxNode[], index: number): AxNode | undefined 
 	return undefined;
 }
 
-/** Find `query` in recognised lines, using the substring's own box when Vision gave one. */
+/**
+ * A line without a single stray letter at either end: OCR reads an icon beside a label as one
+ * ("n Sign in" for a button with an arrow icon, "Save Q"). Digits are kept, they are usually real.
+ */
+export function withoutStrayLetters(text: string): string {
+	const words = text.trim().split(/\s+/);
+	const stray = (w: string | undefined) => w?.length === 1 && /\p{L}/u.test(w);
+	if (words.length > 1 && stray(words[0])) {
+		words.shift();
+	}
+
+	if (words.length > 1 && stray(words.at(-1))) {
+		words.pop();
+	}
+
+	return words.join(' ');
+}
+
+/** Find `query` in recognised lines, using the substring's own box when OCR gave one. */
 export function findInOcr(lines: OcrLine[], query: string): Match[] {
 	const matches: Match[] = [];
 	for (const line of lines) {
-		const kind = matchKind(line.text, query);
+		let kind = matchKind(line.text, query);
 		if (!kind) {
 			continue;
+		}
+
+		// A label OCR read with an icon beside it as a letter is still an exact match, boxed by the
+		// substring (the line's box would include the icon)
+		const iconless = kind !== 'exact' && matchKind(withoutStrayLetters(line.text), query) === 'exact';
+		if (iconless) {
+			kind = 'exact';
 		}
 
 		const sub = line.mx !== undefined && line.my !== undefined && line.mw !== undefined && line.mh !== undefined
@@ -317,7 +342,7 @@ export function findInOcr(lines: OcrLine[], query: string): Match[] {
 			text: line.text,
 			match: kind,
 			confidence: Math.round(line.conf * 100) / 100,
-			rect: kind !== 'exact' && sub && sub.w > 0
+			rect: (kind !== 'exact' || iconless) && sub && sub.w > 0
 				? sub
 				: {
 					x: line.x, y: line.y, w: line.w, h: line.h,
