@@ -566,7 +566,8 @@ static class Helper {
 	/// Element lists of the last few walks, for press and hittest.
 	static readonly Dictionary<int, List<AutomationElement>> walks = new Dictionary<int, List<AutomationElement>>();
 	static int walkCounter;
-	static readonly HashSet<uint> webChecked = new HashSet<uint>();
+	/// Chromium render widgets already asked to turn on web accessibility
+	static readonly HashSet<IntPtr> webAsked = new HashSet<IntPtr>();
 
 	static CacheRequest TreeCache() {
 		var cache = new CacheRequest();
@@ -715,15 +716,18 @@ static class Helper {
 
 	static Guid IID_IAccessible = new Guid("618736E0-3C3D-11CF-810C-00AA00389B71");
 
-	/// Ask each Chromium render widget in the window for its MSAA object, which makes Chromium turn
-	/// on web accessibility. Returns whether the window has any.
+	/// Ask each Chromium render widget in the window that hasn't been asked yet for its MSAA object,
+	/// which makes Chromium turn on web accessibility. Returns whether any widget was newly asked.
+	/// Tracked per widget, not per process: a web view that opens later (a sign-in page inside an
+	/// app whose main window was read first) is a new widget and gets asked too.
 	static bool EnableChromiumAccessibility(IntPtr hwnd) {
 		var widgets = new List<IntPtr>();
 		Native.EnumChildWindows(hwnd, (child, l) => {
-			if (ClassName(child) == "Chrome_RenderWidgetHostHWND") widgets.Add(child);
+			if (ClassName(child) == "Chrome_RenderWidgetHostHWND" && !webAsked.Contains(child)) widgets.Add(child);
 			return true;
 		}, IntPtr.Zero);
 		foreach (IntPtr widget in widgets) {
+			webAsked.Add(widget);
 			object acc;
 			try {
 				Native.AccessibleObjectFromWindow(widget, 0xFFFFFFFC /* OBJID_CLIENT */, ref IID_IAccessible, out acc);
@@ -758,15 +762,12 @@ static class Helper {
 
 		// Chromium (Chrome, Edge, and Electron apps such as Discord or VS Code) builds its page's
 		// accessibility tree only once an assistive client asks its render widget for it. The first
-		// time a window of a process is read, ask, then wait for the page to show up in the tree.
-		if (!webChecked.Contains(win.Pid)) {
-			webChecked.Add(win.Pid);
-			if (EnableChromiumAccessibility(win.Hwnd)) {
-				var deadline = DateTime.UtcNow.AddSeconds(4);
-				while (!w.HasDocument && DateTime.UtcNow < deadline) {
-					Thread.Sleep(150);
-					w = Walk(win.Hwnd, maxDepth, maxNodes);
-				}
+		// time a render widget shows up, ask, then wait for the page to show up in the tree.
+		if (EnableChromiumAccessibility(win.Hwnd)) {
+			var deadline = DateTime.UtcNow.AddSeconds(4);
+			while (!w.HasDocument && DateTime.UtcNow < deadline) {
+				Thread.Sleep(150);
+				w = Walk(win.Hwnd, maxDepth, maxNodes);
 			}
 		}
 
