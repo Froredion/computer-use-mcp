@@ -5,7 +5,8 @@
 // session (`claude -p`) with only that server connected; the job's result is checked by script
 // (the answer, or the saved file) and the apps it used are closed afterwards.
 //
-//   node bench/real/run.mjs --upstream ../cu-bench-upstream/dist/main.js [--reps 2] [--only T1,T3] [--conditions upstream,ours-cold,ours-warm]
+//   npm run build && npm run bench:setup     (builds this server, and the baseline into .bench-baseline/)
+//   npm run bench:real -- [--reps 2] [--only T1,T3] [--conditions upstream,ours-cold,ours-warm] [--model claude-sonnet-5-5] [--upstream path/to/main.js]
 //
 // It drives this Mac's real screen: run it only when nothing private is on screen.
 import {execFileSync, spawn} from 'node:child_process';
@@ -27,7 +28,7 @@ const model = arg('model', 'claude-sonnet-5-5');
 const only = arg('only')?.split(',');
 const conditions = arg('conditions', 'upstream,ours-cold,ours-warm').split(',');
 const servers = {
-	upstream: resolve(arg('upstream', join(here, '../../../cu-bench-upstream/dist/main.js'))),
+	upstream: resolve(arg('upstream', join(here, '../../.bench-baseline/dist/main.js'))),
 	ours: resolve(join(here, '../../dist/main.js')),
 };
 const outDir = arg('out', mkdtempSync(join(tmpdir(), 'cu-real-bench-')));
@@ -102,9 +103,26 @@ async function runOne(task, condition, rep, memoryDir) {
 
 	const t0 = Date.now();
 	const child = spawn('claude', [
-		'-p', task.prompt, '--model', model, '--mcp-config', mcpConfig, '--strict-mcp-config', '--tools', '',
-		'--allowedTools', 'mcp__cu__computer', 'mcp__cu__memory', '--setting-sources', 'project', '--no-session-persistence',
-		'--output-format', 'stream-json', '--verbose', '--max-budget-usd', '2',
+		'-p',
+		task.prompt,
+		'--model',
+		model,
+		'--mcp-config',
+		mcpConfig,
+		'--strict-mcp-config',
+		'--tools',
+		'',
+		'--allowedTools',
+		'mcp__cu__computer',
+		'mcp__cu__memory',
+		'--setting-sources',
+		'project',
+		'--no-session-persistence',
+		'--output-format',
+		'stream-json',
+		'--verbose',
+		'--max-budget-usd',
+		'2',
 	], {cwd: work, stdio: ['ignore', 'pipe', 'pipe']});
 	let out = '';
 	child.stdout.on('data', (d) => {
@@ -155,8 +173,30 @@ async function runOne(task, condition, rep, memoryDir) {
 	return record;
 }
 
+if (process.platform !== 'darwin') {
+	console.error('The real-screen benchmark drives macOS apps (Calculator, TextEdit, Safari, System Settings); run it on a Mac.');
+	process.exit(2);
+}
+
+for (const [name, path] of Object.entries(servers)) {
+	if (conditions.some((c) => c.startsWith(name === 'upstream' ? 'upstream' : 'ours')) && !existsSync(path)) {
+		console.error(`No ${name === 'upstream' ? 'baseline' : 'build of this server'} at ${path}. Run ${name === 'upstream' ? 'npm run bench:setup' : 'npm run build'} first.`);
+		process.exit(2);
+	}
+}
+
+if (!sh('claude', ['--version'])) {
+	console.error('Needs the Claude Code CLI (`claude`), signed in: each run is a headless `claude -p` session.');
+	process.exit(2);
+}
+
 // Never quit an app someone is using: the bench opens and quits these itself, so none may be running yet
 const selectedTasks = tasks.filter((t) => !only || only.some((o) => t.id.startsWith(o)));
+if (selectedTasks.length === 0) {
+	console.error(`No task matches --only ${only?.join(',')}; the tasks are ${tasks.map((t) => t.id).join(', ')}`);
+	process.exit(2);
+}
+
 const busy = selectedTasks.map((t) => t.app).filter((app) => sh('pgrep', ['-x', app]));
 if (busy.length > 0) {
 	console.error(`Not starting: ${busy.join(', ')} ${busy.length > 1 ? 'are' : 'is'} already running. The bench quits these apps between runs, so save and quit ${busy.length > 1 ? 'them' : 'it'} first.`);

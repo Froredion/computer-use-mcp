@@ -26,6 +26,22 @@ https://github.com/user-attachments/assets/cd0bc190-52c4-49db-b3bc-4b8a74544789
 > [!WARNING]
 > At time of writing, models make frequent mistakes and are vulnerable to prompt injections. As this MCP server gives the model complete control of your computer, this could do a lot of damage. You should therefore treat this like giving a hyperactive toddler access to your computer - you probably want to supervise it closely, and consider only doing this in a sandboxed user account.
 
+## Benchmarks
+
+Measured on a real screen, the same jobs done by Claude Sonnet 5.5 through the original screenshot-driven server ([domdomegg/computer-use-mcp](https://github.com/domdomegg/computer-use-mcp) at the fork point) and through this one. Every run was a fresh headless Claude Code session, and every result was checked by script. All 24 runs passed.
+
+| Job (macOS) | Original | This fork, empty memory | This fork, with memory |
+| --- | --- | --- | --- |
+| Calculator: 4821 × 37 | 6.5 s, 3 calls | 6.2 s, 2 calls | 6.8 s, 2 calls |
+| TextEdit: type a note, save it through the Save dialog | 48.6 s, 29.5 calls | 18.9 s, 3.5 calls | 17.6 s, 5.5 calls |
+| Safari: open a page, follow its link | 14.8 s, 9.5 calls | 15.7 s, 2 calls* | 14.4 s, 1.5 calls* |
+| System Settings: read the macOS version | 8.2 s, 4 calls | 6.7 s, 2 calls | 5.4 s, 1 call |
+| **Average per job** | **19.5 s, 11.5 calls, 7 screenshots, $0.084** | **11.9 s, 2.4 calls, 0.3 screenshots, $0.036** | **11.1 s, 2.5 calls, 0 screenshots, $0.032** |
+
+Short jobs barely change, since most of their time is the model thinking. The gain grows with the number of steps. \*One run in each of these sat out a 15 s timeout, caused by a bug fixed since; the other runs took 6.6 s and 6.1 s. Method, caveats and how to run it yourself: [`bench/real`](bench/real).
+
+The design choices above were tested with an eval of real Claude sessions against the server with a fake screen ([`eval/memory`](eval/memory)). It covers whether the model replays the right saved workflow, keeps passwords out of memory, ignores a planted note, writes valid scripts, and finishes jobs it can't predict in one script.
+
 ## Installation
 
 This fork isn't published to npm (`npx computer-use-mcp` installs the upstream package), so build it from source:
