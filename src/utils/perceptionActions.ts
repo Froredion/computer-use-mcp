@@ -269,6 +269,8 @@ export async function waitFor(
 	// OCR, since find only falls back to it once the tree no longer has the text.
 	const ocrEveryMs = 500;
 	let lastOcr = -Infinity;
+	// What still matched when waiting for text to go: often a longer text containing it ("Example Domains")
+	let stillShown: Match | undefined;
 	for (;;) {
 		const useOcr = Boolean(opts.gone) || performance.now() - lastOcr >= ocrEveryMs;
 		let first: Match | undefined;
@@ -297,6 +299,7 @@ export async function waitFor(
 		}
 
 		polls += 1;
+		stillShown = first;
 		const present = first !== undefined;
 		if (present !== Boolean(opts.gone)) {
 			return {
@@ -317,7 +320,10 @@ export async function waitFor(
 		await sleep(Math.min(interval, left));
 	}
 
-	throw new Error(`wait_for timed out after ${opts.timeout} s: ${texts.map((t) => `"${t}"`).join(' or ')} ${opts.gone ? 'is still showing' : 'never appeared'} (${polls} checks)`);
+	const what = opts.gone && stillShown
+		? `is still showing: it matches ${stillShown.role ? `${stillShown.role.replace(/^AX/, '').toLowerCase()} ` : ''}"${stillShown.text.length > 80 ? `${stillShown.text.slice(0, 79)}…` : stillShown.text}"${stillShown.match === 'exact' ? '' : ` (a ${stillShown.match} match: wait for a more specific text, or use role)`}`
+		: (opts.gone ? 'is still showing' : 'never appeared');
+	throw new Error(`wait_for timed out after ${opts.timeout} s: ${texts.map((t) => `"${t}"`).join(' or ')} ${what} (${polls} checks)`);
 }
 
 export async function pixel(logical: [number, number]) {

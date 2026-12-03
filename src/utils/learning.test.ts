@@ -152,3 +152,18 @@ describe('parameterize', () => {
 		expect(() => parameterize(script, {'cmd+l': 'bad name'})).toThrow(/usable param name/);
 	});
 });
+
+describe('only clean successes are kept', () => {
+	it('skips a script whose optional step failed', () => {
+		const dir2 = mkdtempSync(join(tmpdir(), 'cu-learn-'));
+		const s2 = new MemoryStore(dir2);
+		const l = new Learner(s2);
+		const steps = [{action: 'click_text', text: 'Learn more'}, {
+			action: 'wait_for', text: 'Example Domain', gone: true, optional: true,
+		}, {action: 'wait', duration: 2}];
+		expect(l.afterScript(steps, {ok: true, steps: [{action: 'click_text'}, {action: 'wait_for', skipped: 'timed out'}, {action: 'wait'}]})).toEqual({});
+		expect(s2.listRecent()).toEqual([]);
+		expect(l.lastScript).toBe(steps);
+		rmSync(dir2, {recursive: true, force: true});
+	});
+});

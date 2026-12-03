@@ -95,7 +95,7 @@ export function describeSteps(steps: unknown[], max = 220): string {
 	return text.length > max ? `${text.slice(0, max - 1)}…` : text || 'A script';
 }
 
-export type ScriptRecord = {action?: string; result?: unknown};
+export type ScriptRecord = {action?: string; result?: unknown; skipped?: string};
 
 /** The text of a match only OCR could find, from a find/click_text record or result. */
 function ocrLabel(result: unknown): string | undefined {
@@ -130,7 +130,14 @@ export class Learner {
 			}
 		}
 
-		if (!result.ok || opts.workflow || steps.length < minStepsToKeep) {
+		// Only clean successes are worth replaying: a script whose optional step failed or timed out
+		// would replay that failure (the real-screen bench caught one that sat out a 15 s timeout every time)
+		const clean = !(result.steps ?? []).some((r) => (r as {skipped?: unknown}).skipped);
+		if (!result.ok || opts.workflow || steps.length < minStepsToKeep || !clean) {
+			if (result.ok && !opts.workflow && steps.length >= minStepsToKeep) {
+				this.lastScript = steps;
+			}
+
 			return {};
 		}
 
