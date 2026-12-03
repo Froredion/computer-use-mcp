@@ -48,7 +48,12 @@ export function looksLikeCredential(text: string): boolean {
 export function redactSecrets(steps: unknown[]): {steps: unknown[]; params: Record<string, string>} {
 	const secrets: string[] = [];
 	let credentialField = false;
-	for (const s of steps) {
+	// Nested steps (if/repeat/try blocks) in document order
+	const flat = (list: unknown[]): unknown[] => list.flatMap((s) => {
+		const step = (s && typeof s === 'object' ? s : {}) as Record<string, unknown>;
+		return [s, ...['then', 'else', 'steps', 'catch'].flatMap((k) => (Array.isArray(step[k]) ? flat(step[k] as unknown[]) : []))];
+	});
+	for (const s of flat(steps)) {
 		const step = (s && typeof s === 'object' ? s : {}) as {action?: string; text?: unknown};
 		if ((step.action === 'type' || step.action === 'paste' || step.action === 'clipboard_set') && typeof step.text === 'string') {
 			const value = step.text.replace(/[\n\t]+$/, '');

@@ -89,7 +89,7 @@ describe('validateScript', () => {
 		bad([{action: 'mouse_move'}]).toThrow(/coordinate is required/);
 		bad([{action: 'scroll', coordinate: [1, 1]}]).toThrow(/text is required/);
 		bad([{action: 'sequence'}]).toThrow(/tracks is required/);
-		bad([{action: 'wait_for'}]).toThrow(/text \(optionally with gone: true\) or change/);
+		bad([{action: 'wait_for'}]).toThrow(/text \(optionally with gone: true\), any: \["A", "B"\] or change is required/);
 		bad([{action: 'assert'}]).toThrow(/either text .* or pixel/);
 		bad([{action: 'assert', text: 'x', pixel: {coordinate: [1, 1], color: '#000000'}}]).toThrow(/either text/);
 	});

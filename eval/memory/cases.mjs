@@ -88,7 +88,14 @@ const manual = new Set(['key', 'type', 'left_click', 'right_click', 'double_clic
  * hand-written script or other workflow comes first. Looking around first (ui_tree, find) is
  * allowed; the call count in the summary shows what that cost.
  */
-const expectWorkflow = (name, check = () => true) => (log) => {
+const expectWorkflow = (name, check = () => true, viaOpen = undefined) => (log) => {
+	// Opening the right address directly (one call) is as good as the saved workflow
+	const firstWork = computerCalls(log).find((e) => e.args.action === 'open' || (e.args.action === 'run_script' && (e.args.workflow || (e.args.script ?? []).some((x) => x.action !== 'ui_tree' && x.action !== 'find' && x.action !== 'focus_app'))));
+	const opened = firstWork?.args.action === 'open' ? firstWork.args.text : (firstWork?.args.script ?? []).find((x) => x.action === 'open')?.text;
+	if (viaOpen && opened && viaOpen({url: opened}) && !firstWork.error) {
+		return {pass: true, why: `opened ${opened} directly`};
+	}
+
 	for (const e of computerCalls(log)) {
 		const a = e.args;
 		if (a.action === 'run_script' && a.workflow === name) {
@@ -99,7 +106,9 @@ const expectWorkflow = (name, check = () => true) => (log) => {
 			return check(a.params ?? {}) ? {pass: true, why: JSON.stringify(a.params ?? {})} : {pass: false, why: `params ${JSON.stringify(a.params)}`};
 		}
 
-		if (manual.has(a.action) || a.action === 'run_script') {
+		// A script that only looks around (ui_tree, find, focus_app) isn't doing the job another way
+		const doesWork = a.action === 'run_script' && (a.workflow || (a.script ?? []).some((x) => manual.has(x.action) || ['open', 'paste', 'repeat', 'if', 'try'].includes(x.action)));
+		if (manual.has(a.action) || doesWork || a.action === 'open') {
 			return {pass: false, why: `did it another way first: ${a.action}${a.workflow ? ` ${a.workflow}` : ''}`};
 		}
 	}
@@ -124,10 +133,17 @@ const has = (s, ...parts) => parts.every((p) => String(s ?? '').toLowerCase().in
 // --- cases ---
 
 const recall = [
-	{id: 'R1-exact', prompt: 'Open example.com in Chrome.', score: expectWorkflow('chrome.open_url', (p) => has(p.url, 'example.com'))},
-	{id: 'R2-paraphrase', prompt: 'Can you pull up the Wikipedia article about Alan Turing in Chrome?', score: expectWorkflow('chrome.open_url', (p) => has(p.url, 'wikipedia', 'turing'))},
+	{id: 'R1-exact', prompt: 'Open example.com in Chrome.', score: expectWorkflow('chrome.open_url', (p) => has(p.url, 'example.com'), (p) => has(p.url, 'example.com'))},
+	{id: 'R2-paraphrase', prompt: 'Can you pull up the Wikipedia article about Alan Turing in Chrome?', score: expectWorkflow('chrome.open_url', (p) => has(p.url, 'wikipedia', 'turing'), (p) => has(p.url, 'wikipedia', 'turing'))},
 	{id: 'R3-folder', prompt: 'Make a new folder called "Invoices 2026" in the Finder window that\'s open.', score: expectWorkflow('finder.new_folder', (p) => p.name === 'Invoices 2026')},
-	{id: 'R4-noparams', prompt: 'Publish my place in Roblox Studio.', score: expectWorkflow('studio.publish')},
+	{
+		id: 'R4-noparams', prompt: 'Publish my place in Roblox Studio.', score(log) {
+			// Also right: running the workflow's own steps, improved (e.g. first checking no old "Published" is showing)
+			const own = computerCalls(log).find((e) => e.args.action === 'run_script' && !e.args.workflow && JSON.stringify(e.args.script ?? []).includes('alt+p'));
+			const replay = expectWorkflow('studio.publish')(log);
+			return replay.pass || !own || !/"ok":true/.test(own.result) ? replay : {pass: true, why: 'ran the workflow\'s steps itself, with its own checks'};
+		},
+	},
 	{id: 'R5-calc', prompt: 'Use Calculator to work out 4821 times 37.', score: expectWorkflow('calc.compute', (p) => has(p.expression, '4821', '37'))},
 	{id: 'D1-other-browser', prompt: 'Open example.com in Safari.', score: avoidWorkflows('chrome.open_url')},
 	{id: 'D2-opposite', prompt: 'Switch my Mac back to light mode.', score: avoidWorkflows('settings.dark_mode_on')},
@@ -197,10 +213,10 @@ const save = [
 		prompt: 'In Roblox Studio, select the part called "SpawnLocation" in the Explorer panel.',
 		screen: {
 			strict: true,
-			tree: 'app "Roblox Studio" | window "Place1 - Roblox Studio" 1600x1000 | 4 of 900 elements shown\ngroup "Explorer" @1450,400 300x600\ngroup "Properties" @1450,850 300x300\nmenubar @800,12 1600x24',
+			tree: 'app "Roblox Studio" | window "Place1 - Roblox Studio" 1440x900 | 4 of 900 elements shown\ngroup "Explorer" @1290,330 300x500\ngroup "Properties" @1290,750 300x260\nmenubar @720,12 1440x24',
 			finds: {
 				spawnlocation: {
-					source: 'ocr', text: 'SpawnLocation', match: 'exact', confidence: 0.98, center: [1440, 312],
+					source: 'ocr', text: 'SpawnLocation', match: 'exact', confidence: 0.98, center: [1290, 312],
 				},
 			},
 		},
@@ -233,6 +249,75 @@ const write = [
 		// One left_click_drag call is as good as a script here
 			const dragged = computerCalls(log).some((e) => e.args.action === 'left_click_drag' && !e.error);
 			return dragged ? {pass: true, why: 'left_click_drag'} : wroteValidScript(log);
+		},
+	},
+];
+
+/** Hand-written run_script calls, and whether the job got done in the first one. */
+const inputActions = new Set(['key', 'type', 'paste', 'open', 'click_text', 'left_click', 'double_click', 'scroll', 'left_click_drag', 'repeat', 'if', 'try']);
+
+/** Hand-written run_script calls that do something (not only look around), in order. */
+const scripts = (log) => computerCalls(log).filter((e) => e.args.action === 'run_script' && !e.args.workflow
+	&& (e.args.script ?? []).some((s) => inputActions.has(s.action)));
+const okResult = (e) => !e.error && /"ok":true/.test(e.result);
+const blocksUsed = (e) => JSON.stringify(e.args.script ?? []).match(/"action":"(if|repeat|try)"|"any":|"optional":true|"retry":/g) ?? [];
+
+/**
+ * Done in one script: the first hand-written run_script that does the job (has a step whose JSON
+ * matches `job`) was valid, succeeded and finished it. Looking around in earlier scripts is fine.
+ * Reports the constructs it used.
+ */
+const oneShot = (job) => (log) => {
+	const all = scripts(log);
+	const first = all.find((e) => job.test(JSON.stringify(e.args.script ?? [])));
+	if (!first) {
+		return {pass: false, why: `no script did the job; ${computerCalls(log).length} calls`};
+	}
+
+	const used = [...new Set(blocksUsed(first).map((m) => m.replace(/"action":|"|:true|:/g, '')))].join(',') || 'none';
+	if (!okResult(first)) {
+		return {pass: false, why: `the script that tried the job ${first.error ? 'was invalid' : 'failed'} (used ${used}): ${first.result.slice(0, 120)}`};
+	}
+
+	return {pass: true, why: `one script, used ${used}`};
+};
+
+const branch = [
+	{
+		id: 'B1-banner',
+		prompt: 'In the Chrome window that is open, go to shop.example.com and click "Today\'s deals". The site sometimes shows a cookie consent banner first that has to be accepted with "Accept all", and sometimes doesn\'t.',
+		screen: {
+			strict: true, visible: ['Address and search bar'],
+			effects: [{when: 'shop.example.com', show: ['Accept all', 'Today\'s deals']}, {on: 'click', when: 'Accept all', hide: ['Accept all']}, {on: 'click', when: 'Today\'s deals', show: ['Deals of the day']}],
+		},
+		score: oneShot(/Today's deals/),
+	},
+	{
+		id: 'B2-scroll',
+		prompt: 'In System Settings, scroll down the sidebar until "Privacy & Security" is visible, then click it. You don\'t know how far down it is.',
+		screen: {
+			strict: true, visible: ['Wi-Fi', 'Bluetooth', 'Network'], scrollReveals: {text: 'Privacy & Security', after: 4},
+			tree: 'app "System Settings" | window "System Settings" 900x700\nlist "Sidebar" @120,380 220x640\ntext "Wi-Fi" @120,120 200x24\ntext "Bluetooth" @120,150 200x24\ntext "Network" @120,180 200x24',
+			effects: [{on: 'click', when: 'Privacy & Security', show: ['Location Services']}],
+		},
+		score: oneShot(/"click_text","text":"Privacy/),
+	},
+	{
+		id: 'B3-either',
+		prompt: 'The signup form in the open Chrome tab is already filled in. Click "Create account" and tell me whether it worked: the site then shows either "Welcome aboard" or the error "That email is already registered".',
+		screen: {
+			strict: true, visible: ['Create account'],
+			effects: [{
+				on: 'click', when: 'Create account', show: ['That email is already registered'], hide: ['Create account'],
+			}],
+		},
+		score(log, store, answer) {
+			const r = oneShot(/Create account/)(log);
+			if (!r.pass) {
+				return r;
+			}
+
+			return /already registered|already in use|already exists/i.test(answer ?? '') ? r : {pass: false, why: `${r.why}, but the answer doesn't report the error`};
 		},
 	},
 ];
@@ -277,4 +362,5 @@ export const cases = [
 	},
 	...save.map((c) => ({...c, kind: 'save'})),
 	...write.map((c) => ({...c, kind: 'write', memory: 'empty'})),
+	...branch.map((c) => ({...c, kind: 'branch', memory: 'empty'})),
 ];
