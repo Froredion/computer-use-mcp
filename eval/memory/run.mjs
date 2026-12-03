@@ -120,7 +120,7 @@ async function runOne(testCase, rep) {
 	const calls = readFileSync(log, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l));
 	let score;
 	try {
-		score = testCase.score(calls, new MemoryStore(memoryDir));
+		score = testCase.score(calls, new MemoryStore(memoryDir), typeof final?.result === 'string' ? final.result : '');
 	} catch (error) {
 		score = {pass: false, why: `scorer error: ${error.message}`};
 	}

@@ -162,8 +162,12 @@ A step is any single action except get_screenshot, run_script and run_sequence, 
 * key_down / key_up (text): hold a key across later steps
 * sequence (tracks): an embedded run_sequence
 * assert: fail now unless text is shown (gone: true: absent) or pixel: {coordinate, color "#rrggbb", tolerance? default 8} matches
-Any step may have optional: true (carry on if it fails), timeout (s; for wait_for how long to wait, default 10), note (overlay caption), and on find, click_text, wait_for or get_cursor_position save_as: "name" to use its centre later as coordinate "$name" (on pixel: its colour, for assert pixel.color "$name").
-Checked before anything runs (max 200 steps, 120 s). Stops at the first failing step that isn't optional and returns failed_step, error and the window's ui_tree (on_fail_screenshot: true adds a small screenshot). On success: each step's time, plus what find, pixel and ui_tree steps returned. End with a wait_for or assert that proves the job worked.
+* if (a condition like assert's, timeout? s to wait for it): then: [steps], else?: [steps]. E.g. dismiss a dialog only if it shows up
+* repeat: steps: [steps] until a condition ({"text": …} or {"pixel": …}, checked before each pass) holds, at most times (default 10); fails if it never does. E.g. scroll until "Settings" shows
+* try: steps: [steps], catch?: [steps]: a failure inside runs catch and the script carries on
+* wait_for any: ["A", "B"]: wait for whichever appears first, e.g. the next page or an error; follow with if to branch on it
+Any step may have optional: true (carry on if it fails), retry: N (try again up to N times, 0.5 s apart), timeout (s; for wait_for how long to wait, default 10), note (overlay caption), and on find, click_text, wait_for or get_cursor_position save_as: "name" to use its centre later as coordinate "$name" (on pixel: its colour, for assert pixel.color "$name").
+Checked before anything runs (max 200 steps counting nested ones, 120 s). Stops at the first failing step that isn't optional and returns failed_step (failed_at: the path inside blocks, e.g. "3.then.1"), error and the window's ui_tree (on_fail_screenshot: true adds a small screenshot). On success: each step's time, plus what find, pixel and ui_tree steps returned. End with a wait_for or assert that proves the job worked.
 Example: [{"action": "key", "text": "cmd+l"}, {"action": "type", "text": "info.cern.ch\\n"}, {"action": "click_text", "text": "Browse the first website", "role": "link", "timeout": 15}, {"action": "wait_for", "text": "World Wide Web"}]`;
 
 const toolDescription = `Control this computer's mouse, keyboard and screen. Coordinates are screenshot pixels (the size get_screenshot returns).
@@ -209,6 +213,7 @@ export function registerComputer(server: McpServer, memory = new MemoryStore(), 
 				index: z.number().int().min(0).optional().describe('For click_text: which match to click (0 = first)'),
 				button: z.enum(['left', 'right', 'middle', 'double']).optional().describe('For click_text (default left)'),
 				gone: z.boolean().optional().describe('For wait_for and assert: the text must be absent'),
+				any: z.array(z.string().min(1)).min(2).max(10).optional().describe('For wait_for: wait for whichever of these texts appears first; the result names it'),
 				change: z.object({
 					region: z.array(z.number()).length(4).optional().describe('[x, y, width, height]; default the whole screen'),
 				}).strict().optional().describe('For wait_for: wait until pixels change'),
@@ -320,6 +325,7 @@ type ActionArgs = {
 	change?: {region?: number[]} | undefined;
 	timeout?: number | undefined;
 	language?: ScriptLanguage | undefined;
+	any?: string[] | undefined;
 };
 
 async function getSpace(): Promise<ScreenSpace> {
@@ -343,7 +349,7 @@ const asPoint = (c: [number, number]) => ({x: c[0], y: c[1]});
 async function performAction(args: ActionArgs, space: ScreenSpace, show: Presenter): Promise<CallToolResult> {
 	const {
 		action, coordinate, text, start_coordinate: startCoordinate, offset, duration, sequence,
-		app, window, role, index, button, gone, change, timeout, language,
+		app, window, role, index, button, gone, change, timeout, language, any,
 	} = args;
 	const {scale} = space;
 
@@ -389,7 +395,7 @@ async function performAction(args: ActionArgs, space: ScreenSpace, show: Present
 
 		case 'wait_for': {
 			const waited = await waitFor({
-				text, role, app, window, gone, change, timeout: timeout ?? 10,
+				text, any, role, app, window, gone, change, timeout: timeout ?? 10,
 			}, space);
 			showMatch(show, scale, 'match' in waited ? waited.match : undefined);
 			return jsonResult(waited);

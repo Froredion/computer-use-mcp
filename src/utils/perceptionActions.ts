@@ -214,7 +214,9 @@ type Thumb = {w: number; h: number; gray: string};
 
 /** Poll locally until text appears (or is gone), or the region's pixels change. Throws on timeout. */
 export async function waitFor(
-	opts: Target & {text?: string | undefined; role?: string | undefined; gone?: boolean | undefined; change?: {region?: number[]} | undefined; timeout: number},
+	opts: Target & {
+		text?: string | undefined; any?: string[] | undefined; role?: string | undefined; gone?: boolean | undefined; change?: {region?: number[]} | undefined; timeout: number;
+	},
 	space: ScreenSpace,
 ) {
 	const t0 = performance.now();
@@ -252,8 +254,14 @@ export async function waitFor(
 		throw new Error(`wait_for timed out after ${opts.timeout} s: the region did not change (${polls} checks)`);
 	}
 
-	if (!opts.text) {
-		throw new Error('wait_for needs text (optionally with gone: true) or change');
+	// any: wait for whichever of several texts appears first (an expected page or an error dialog)
+	const texts = opts.any ?? (opts.text ? [opts.text] : []);
+	if (texts.length === 0) {
+		throw new Error('wait_for needs text (optionally with gone: true), any: ["A", "B"] or change');
+	}
+
+	if (texts.length > 1 && opts.gone) {
+		throw new Error('wait_for: gone works with text, not any');
 	}
 
 	// The tree is read every poll (~10-50 ms); OCR (~100-300 ms) at most every ocrEveryMs, so text
@@ -263,27 +271,37 @@ export async function waitFor(
 	let lastOcr = -Infinity;
 	for (;;) {
 		const useOcr = Boolean(opts.gone) || performance.now() - lastOcr >= ocrEveryMs;
-		let r: FindResult | undefined;
-		try {
-			// eslint-disable-next-line no-await-in-loop
-			r = await findText(opts.text, opts.role, opts, space, useOcr);
-		} catch (error) {
-			// An app still starting, or a window not open yet (or already closed), is waited out
-			if (!isMissingTarget(error)) {
-				throw error;
+		let first: Match | undefined;
+		let matched: string | undefined;
+		for (const text of texts) {
+			let r: FindResult | undefined;
+			try {
+				// eslint-disable-next-line no-await-in-loop
+				r = await findText(text, opts.role, opts, space, useOcr);
+			} catch (error) {
+				// An app still starting, or a window not open yet (or already closed), is waited out
+				if (!isMissingTarget(error)) {
+					throw error;
+				}
+			}
+
+			if (r?.searched.includes('ocr')) {
+				lastOcr = performance.now();
+			}
+
+			if (r?.matches[0]) {
+				first = r.matches[0];
+				matched = text;
+				break;
 			}
 		}
 
-		if (r?.searched.includes('ocr')) {
-			lastOcr = performance.now();
-		}
-
 		polls += 1;
-		const first = r?.matches[0];
 		const present = first !== undefined;
 		if (present !== Boolean(opts.gone)) {
 			return {
 				met: opts.gone ? 'gone' : 'found',
+				...(opts.any && matched ? {matched} : {}),
 				elapsed_ms: ms(t0),
 				polls,
 				...(first ? {match: describeMatch(first, space.scale)} : {}),
@@ -299,7 +317,7 @@ export async function waitFor(
 		await sleep(Math.min(interval, left));
 	}
 
-	throw new Error(`wait_for timed out after ${opts.timeout} s: "${opts.text}" ${opts.gone ? 'is still showing' : 'never appeared'} (${polls} checks)`);
+	throw new Error(`wait_for timed out after ${opts.timeout} s: ${texts.map((t) => `"${t}"`).join(' or ')} ${opts.gone ? 'is still showing' : 'never appeared'} (${polls} checks)`);
 }
 
 export async function pixel(logical: [number, number]) {

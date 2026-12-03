@@ -56,7 +56,17 @@ export const scriptActions = [
 	'paste',
 	'app_script',
 	'assert',
+	'if',
+	'repeat',
+	'try',
 ] as const;
+
+/** Steps that hold other steps. */
+export const blockActions = new Set(['if', 'repeat', 'try']);
+export const maxRepeatTimes = 50;
+export const defaultRepeatTimes = 10;
+export const maxRetries = 5;
+export const retryDelayMs = 500;
 
 export type ScriptAction = typeof scriptActions[number];
 
@@ -71,7 +81,25 @@ const refSchema = z.string().regex(refPattern, 'a reference like "$name" or "$na
 const point = z.array(z.number()).length(2);
 const pointOrRef = z.union([point, refSchema]);
 
-export const scriptStepSchema = z.object({
+const pixelCheckSchema = z.object({
+	coordinate: pointOrRef,
+	color: z.string().describe('"#rrggbb", or "$name" for a colour saved by a pixel step'),
+	tolerance: z.number().int().min(0).max(255).optional().describe(`Max difference per channel, default ${defaultPixelTolerance}`),
+}).strict();
+
+/** What if, assert and repeat's until check: text shown (or gone), or a pixel's colour. */
+export const conditionSchema = z.object({
+	text: z.string().optional(),
+	gone: z.boolean().optional(),
+	role: z.string().optional(),
+	app: z.string().optional(),
+	window: z.string().optional(),
+	pixel: pixelCheckSchema.optional(),
+}).strict();
+
+export type Condition = z.infer<typeof conditionSchema>;
+
+export const scriptStepSchema = z.strictObject({
 	action: z.enum(scriptActions),
 	text: z.string().optional().describe('Key/combo (key, key_down, key_up, hold_key), text (type), scroll direction ("down:600"), or the text to look for (find, click_text, wait_for, assert)'),
 	coordinate: pointOrRef.optional().describe('(x, y) in screenshot pixels, or a saved point "$name"'),
@@ -87,18 +115,30 @@ export const scriptStepSchema = z.object({
 	button: z.enum(['left', 'right', 'middle', 'double']).optional().describe('For click_text'),
 	gone: z.boolean().optional().describe('For wait_for and assert with text: the text must be absent'),
 	change: z.object({region: z.array(z.number()).length(4).optional()}).strict().optional().describe('For wait_for'),
-	pixel: z.object({
-		coordinate: pointOrRef,
-		color: z.string().describe('"#rrggbb", or "$name" for a colour saved by a pixel step'),
-		tolerance: z.number().int().min(0).max(255).optional().describe(`Max difference per channel, default ${defaultPixelTolerance}`),
-	}).strict().optional().describe('For assert: the colour at coordinate must match'),
+	pixel: pixelCheckSchema.optional().describe('For assert and if: the colour at coordinate must match'),
+	any: z.array(z.string().min(1)).min(2).max(10).optional().describe('For wait_for: wait until any of these texts appears; the result names which'),
+	retry: z.number().int().min(1).max(maxRetries).optional().describe('Try this step again up to this many times if it fails'),
+	until: conditionSchema.optional().describe('For repeat: stop once this holds (checked before each pass)'),
+	times: z.number().int().min(1).max(maxRepeatTimes).optional().describe(`For repeat: at most this many passes (default ${defaultRepeatTimes})`),
+	get then(): z.ZodOptional<z.ZodArray<typeof scriptStepSchema>> {
+		return z.array(scriptStepSchema).min(1).optional();
+	},
+	get else(): z.ZodOptional<z.ZodArray<typeof scriptStepSchema>> {
+		return z.array(scriptStepSchema).min(1).optional();
+	},
+	get steps(): z.ZodOptional<z.ZodArray<typeof scriptStepSchema>> {
+		return z.array(scriptStepSchema).min(1).optional();
+	},
+	get catch(): z.ZodOptional<z.ZodArray<typeof scriptStepSchema>> {
+		return z.array(scriptStepSchema).min(1).optional();
+	},
 	timeout: z.number().positive().max(120).optional().describe(`Seconds. For wait_for, how long to wait (default ${defaultWaitForSeconds}); for other steps, a cap on the step`),
 	save_as: z.string().regex(/^[A-Za-z_]\w*$/).optional().describe('On find, click_text, wait_for, get_cursor_position: keep the (best) match\'s centre as "$name". On pixel: keep the colour'),
 	optional: z.boolean().optional().describe('If this step fails, note it and carry on'),
 	note: z.string().max(200).optional().describe('With the overlay on: a short plain-language sentence saying what this step does and why, shown as its caption ("Clicking \'Learn more\' to reach the page it links to"). Without one, a sentence is generated from the step'),
-}).strict();
+});
 
-export const scriptSchema = z.array(scriptStepSchema).min(1).max(maxScriptSteps);
+export const scriptSchema = z.array(scriptStepSchema).min(1);
 
 export type ScriptStep = z.infer<typeof scriptStepSchema>;
 /** A step with its references replaced by values, as handed to `ScriptDeps.act`. */
@@ -142,126 +182,208 @@ export type ValidatedScript = {
 	usesPerception: boolean;
 };
 
+/** The child blocks of a step, with their names: then/else for if, steps for repeat, steps/catch for try. */
+export function childBlocks(step: ScriptStep): {name: 'then' | 'else' | 'steps' | 'catch'; steps: ScriptStep[]}[] {
+	const blocks: {name: 'then' | 'else' | 'steps' | 'catch'; steps: ScriptStep[]}[] = [];
+	for (const name of ['then', 'else', 'steps', 'catch'] as const) {
+		const list = step[name];
+		if (list) {
+			blocks.push({name, steps: list});
+		}
+	}
+
+	return blocks;
+}
+
+/** Every step in document order, nested ones included. */
+export function flattenSteps(steps: ScriptStep[]): ScriptStep[] {
+	return steps.flatMap((s) => [s, ...childBlocks(s).flatMap((b) => flattenSteps(b.steps))]);
+}
+
 /**
- * Check a whole script before anything runs. Throws naming the step ("step 3 (click_text): …") on
- * the first problem.
+ * Check a whole script before anything runs. Throws naming the step ("step 3 (click_text): …", or
+ * "step 2.then.0 (key): …" inside a block) on the first problem.
  */
 export function validateScript(input: unknown, space: ScreenSpace): ValidatedScript {
 	const parsed = scriptSchema.safeParse(input);
 	if (!parsed.success) {
 		const issue = parsed.error.issues[0]!;
-		const [i, ...rest] = issue.path;
-		const where = typeof i === 'number' ? `step ${i}${rest.length ? `.${rest.join('.')}` : ''}` : 'script';
+		const path = issue.path.map(String);
+		const where = path.length > 0 && /^\d+$/.test(path[0]!) ? `step ${path.join('.')}` : 'script';
 		throw new Error(`run_script: ${where}: ${issue.message}`);
 	}
 
 	const steps = parsed.data;
+	const total = flattenSteps(steps).length;
+	if (total > maxScriptSteps) {
+		throw new Error(`run_script: ${total} steps, counting those inside if, repeat and try; the limit is ${maxScriptSteps}`);
+	}
+
 	const saved = new Map<string, 'point' | 'color'>();
-	let fixedMs = 0;
 	let usesPerception = false;
 
-	steps.forEach((step, i) => {
-		const fail = (message: string): never => {
-			throw new Error(`run_script: step ${i} (${step.action}): ${message}`);
-		};
+	/** Check a block of steps; returns the time it is certain to take, in ms. */
+	const checkBlock = (block: ScriptStep[], prefix: string): number => {
+		let blockMs = 0;
+		block.forEach((step, i) => {
+			const at = `${prefix}${i}`;
+			const fail = (message: string): never => {
+				throw new Error(`run_script: step ${at} (${step.action}): ${message}`);
+			};
 
-		for (const field of required[step.action] ?? []) {
-			if (step[field] === undefined) {
-				fail(`${field} is required`);
-			}
-		}
-
-		const checkPoint = (v: number[] | string | undefined, name: string, kind: 'point' | 'color' = 'point') => {
-			if (v === undefined) {
-				return;
-			}
-
-			if (isRef(v)) {
-				const [, ref, field] = refPattern.exec(v)!;
-				const has = saved.get(ref!);
-				if (!has) {
-					fail(`${name} refers to "$${ref}", which no earlier step saves (save_as)`);
-				}
-
-				if (has !== kind || (field && field !== (kind === 'point' ? 'center' : 'hex'))) {
-					fail(`${name}: "$${ref}" holds a ${has === 'point' ? 'point ("$name" or "$name.center")' : 'colour ("$name" or "$name.hex")'}`);
-				}
-
-				return;
-			}
-
-			try {
-				toLogicalPoint(v as [number, number], name, space);
-			} catch (error) {
-				fail((error as Error).message);
-			}
-		};
-
-		checkPoint(step.coordinate, 'coordinate');
-		checkPoint(step.start_coordinate, 'start_coordinate');
-
-		if (['key', 'key_down', 'key_up', 'hold_key'].includes(step.action)) {
-			try {
-				toKeys(step.text!);
-			} catch (error) {
-				fail(`invalid key "${step.text}": ${(error as Error).message}`);
-			}
-		}
-
-		if (step.action === 'hold_key' || step.action === 'wait') {
-			fixedMs += step.duration! * 1000;
-		} else if (step.action === 'scroll') {
-			const [direction = '', amount] = step.text!.toLowerCase().split(':');
-			if (!['up', 'down', 'left', 'right'].includes(direction) || (amount !== undefined && !(Number(amount) > 0))) {
-				fail('text must be "up", "down", "left" or "right", optionally with ":pixels" (e.g. "down:600")');
-			}
-		} else if (step.action === 'sequence') {
-			try {
-				fixedMs += compileSequence({tracks: step.tracks!}, space).durationMs;
-			} catch (error) {
-				fail((error as Error).message);
-			}
-		} else if (step.action === 'focus_app' && !step.app) {
-			fail('app is required');
-		} else if (step.action === 'wait_for') {
-			if (!step.text && !step.change) {
-				fail('text (optionally with gone: true) or change is required');
-			}
-
-			if (step.save_as && (step.gone || step.change)) {
-				fail('save_as needs a wait_for that finds text (not gone or change)');
-			}
-		} else if (step.action === 'assert') {
-			if (Boolean(step.text) === Boolean(step.pixel)) {
-				fail('give either text (with gone: true to require it absent) or pixel: {coordinate, color, tolerance?}');
-			}
-
-			if (step.pixel) {
-				checkPoint(step.pixel.coordinate, 'pixel.coordinate');
-				if (step.pixel.color.startsWith('$')) {
-					checkPoint(step.pixel.color, 'pixel.color', 'color');
-				} else if (!hexPattern.test(step.pixel.color)) {
-					fail(`pixel.color must be "#rrggbb" or "$name", got "${step.pixel.color}"`);
+			for (const field of required[step.action] ?? []) {
+				if (step[field] === undefined) {
+					fail(`${field} is required`);
 				}
 			}
 
-			usesPerception = true;
-		}
+			const checkPoint = (v: number[] | string | undefined, name: string, kind: 'point' | 'color' = 'point') => {
+				if (v === undefined) {
+					return;
+				}
 
-		if (perceptionActions.has(step.action)) {
-			usesPerception = true;
-		}
+				if (isRef(v)) {
+					const [, ref, field] = refPattern.exec(v)!;
+					const has = saved.get(ref!);
+					if (!has) {
+						fail(`${name} refers to "$${ref}", which no earlier step saves (save_as)`);
+					}
 
-		if (step.save_as) {
-			const kind = savable[step.action] ?? fail('save_as works on find, click_text, wait_for, get_cursor_position and pixel');
-			if (saved.has(step.save_as)) {
-				fail(`"$${step.save_as}" is already saved by an earlier step; use another name`);
+					if (has !== kind || (field && field !== (kind === 'point' ? 'center' : 'hex'))) {
+						fail(`${name}: "$${ref}" holds a ${has === 'point' ? 'point ("$name" or "$name.center")' : 'colour ("$name" or "$name.hex")'}`);
+					}
+
+					return;
+				}
+
+				try {
+					toLogicalPoint(v as [number, number], name, space);
+				} catch (error) {
+					fail((error as Error).message);
+				}
+			};
+
+			const checkCondition = (c: Condition, name: string) => {
+				if (Boolean(c.text) === Boolean(c.pixel)) {
+					fail(`${name}: give either text (with gone: true for absent) or pixel: {coordinate, color, tolerance?}`);
+				}
+
+				if (c.pixel) {
+					checkPoint(c.pixel.coordinate, `${name} pixel.coordinate`);
+					if (c.pixel.color.startsWith('$')) {
+						checkPoint(c.pixel.color, `${name} pixel.color`, 'color');
+					} else if (!hexPattern.test(c.pixel.color)) {
+						fail(`${name} pixel.color must be "#rrggbb" or "$name", got "${c.pixel.color}"`);
+					}
+				}
+
+				usesPerception = true;
+			};
+
+			const allowed: Record<string, string[]> = {if: ['then', 'else'], repeat: ['steps'], try: ['steps', 'catch']};
+			for (const b of childBlocks(step)) {
+				if (!allowed[step.action]?.includes(b.name)) {
+					fail(`${b.name} belongs on ${Object.entries(allowed).filter(([, names]) => names.includes(b.name)).map(([a]) => a).join(' or ')} steps`);
+				}
 			}
 
-			saved.set(step.save_as, kind);
-		}
-	});
+			checkPoint(step.coordinate, 'coordinate');
+			checkPoint(step.start_coordinate, 'start_coordinate');
 
+			if (['key', 'key_down', 'key_up', 'hold_key'].includes(step.action)) {
+				try {
+					toKeys(step.text!);
+				} catch (error) {
+					fail(`invalid key "${step.text}": ${(error as Error).message}`);
+				}
+			}
+
+			let stepMs = 0;
+			if (step.action === 'hold_key' || step.action === 'wait') {
+				stepMs = step.duration! * 1000;
+			} else if (step.action === 'scroll') {
+				const [direction = '', amount] = step.text!.toLowerCase().split(':');
+				if (!['up', 'down', 'left', 'right'].includes(direction) || (amount !== undefined && !(Number(amount) > 0))) {
+					fail('text must be "up", "down", "left" or "right", optionally with ":pixels" (e.g. "down:600")');
+				}
+			} else if (step.action === 'sequence') {
+				try {
+					stepMs = compileSequence({tracks: step.tracks!}, space).durationMs;
+				} catch (error) {
+					fail((error as Error).message);
+				}
+			} else if (step.action === 'focus_app' && !step.app) {
+				fail('app is required');
+			} else if (step.action === 'wait_for') {
+				if ([step.text, step.any, step.change].filter(Boolean).length !== 1) {
+					fail('text (optionally with gone: true), any: ["A", "B"] or change is required, only one of them');
+				}
+
+				if (step.save_as && (step.gone || step.change)) {
+					fail('save_as needs a wait_for that finds text (not gone or change)');
+				}
+
+				if (step.any && step.gone) {
+					fail('gone works with text, not any');
+				}
+			} else if (step.action === 'assert') {
+				checkCondition(step, 'assert');
+			} else if (step.action === 'if') {
+				checkCondition(step, 'if');
+				if (!step.then) {
+					fail('then: [steps] is required');
+				}
+
+				const thenMs = checkBlock(step.then!, `${at}.then.`);
+				const elseMs = step.else ? checkBlock(step.else, `${at}.else.`) : 0;
+				stepMs = Math.max(thenMs, elseMs);
+			} else if (step.action === 'repeat') {
+				if (!step.steps) {
+					fail('steps: [steps] is required');
+				}
+
+				if (step.until) {
+					checkCondition(step.until, 'until');
+				} else if (!step.times) {
+					fail('give until (a condition to stop at) or times');
+				}
+
+				stepMs = (step.times ?? defaultRepeatTimes) * checkBlock(step.steps!, `${at}.steps.`);
+			} else if (step.action === 'try') {
+				if (!step.steps) {
+					fail('steps: [steps] is required');
+				}
+
+				stepMs = checkBlock(step.steps!, `${at}.steps.`) + (step.catch ? checkBlock(step.catch, `${at}.catch.`) : 0);
+			}
+
+			if (!blockActions.has(step.action) && (step.until || step.times)) {
+				fail('until and times belong on repeat steps');
+			}
+
+			if (step.any && step.action !== 'wait_for') {
+				fail('any belongs on wait_for steps');
+			}
+
+			if (perceptionActions.has(step.action)) {
+				usesPerception = true;
+			}
+
+			if (step.save_as) {
+				const kind = savable[step.action] ?? fail('save_as works on find, click_text, wait_for, get_cursor_position and pixel');
+				if (saved.has(step.save_as)) {
+					fail(`"$${step.save_as}" is already saved by an earlier step; use another name`);
+				}
+
+				saved.set(step.save_as, kind);
+			}
+
+			blockMs += stepMs * (1 + (step.retry ?? 0));
+		});
+		return blockMs;
+	};
+
+	const fixedMs = checkBlock(steps, '');
 	if (fixedMs > maxScriptMs) {
 		throw new Error(`run_script: its waits, held keys and sequences add up to ${Math.round(fixedMs) / 1000} s; the limit is ${maxScriptMs / 1000} s`);
 	}
@@ -292,7 +414,8 @@ export type ScriptDeps = {
 	now(): number;
 };
 
-export type StepRecord = {i: number; action: ScriptAction; ms: number; result?: unknown; skipped?: string};
+/** One step that ran. `i` is the top-level step; `at` is the full path of a step inside a block ("4.then.1", "6.steps.0#3" for a repeat's 3rd pass). */
+export type StepRecord = {i: number; at?: string; action: ScriptAction; ms: number; result?: unknown; skipped?: string};
 
 export type ScriptResult = {
 	ok: boolean;
@@ -301,6 +424,8 @@ export type ScriptResult = {
 	/** Keys and buttons the script left held, released for you. */
 	released?: string[];
 	failed_step?: number;
+	/** Where inside the failed step's blocks the failure was, e.g. "4.then.1". */
+	failed_at?: string;
 	failed_action?: ScriptAction;
 	error?: string;
 	steps_done?: number;
@@ -384,6 +509,16 @@ function savedValue(action: ScriptAction, raw: unknown): Saved | undefined {
 }
 
 /** A step ran out of time; `script` when it was the whole script's limit, which `optional` doesn't excuse. */
+/** How often if (with a timeout) checks its condition again. */
+const conditionPollMs = 200;
+
+/** A step inside a script failed: carries where, so the result can say "step 4.then.1". */
+class BlockFailure extends Error {
+	constructor(readonly top: number, readonly at: string, readonly action: ScriptAction, message: string, readonly script = false) {
+		super(message);
+	}
+}
+
 class Deadline extends Error {
 	constructor(message: string, readonly script = false) {
 		super(message);
@@ -446,7 +581,7 @@ export async function runScript(
 	let leftHeld = false;
 	const records: StepRecord[] = [];
 	const trees: {i: number; text: string}[] = [];
-	let failure: {i: number; action: ScriptAction; error: string} | undefined;
+	let failure: {i: number; at: string; action: ScriptAction; error: string} | undefined;
 
 	const resolvePoint = (v: number[] | string | undefined): [number, number] | undefined => {
 		if (!isRef(v)) {
@@ -490,32 +625,104 @@ export async function runScript(
 		return out;
 	};
 
-	const runStep = async (step: ScriptStep, i: number, remainingMs: number): Promise<unknown> => {
+	/** Whether a condition (if, assert, until) holds now. */
+	const holds = async (c: Condition, cap: number, timedOut: () => Deadline): Promise<{ok: boolean; detail: string}> => {
+		if (c.pixel) {
+			const coordinate = resolvePoint(c.pixel.coordinate)!;
+			let {color} = c.pixel;
+			if (color.startsWith('$')) {
+				const name = refPattern.exec(color)![1]!;
+				color = saved.get(name)?.color ?? (() => {
+					throw new Error(`"$${name}" has no value: the step that saves it failed`);
+				})();
+			}
+
+			const hex = await withTimeout(deps.pixelHex(coordinate), cap, timedOut);
+			const tolerance = c.pixel.tolerance ?? defaultPixelTolerance;
+			const want = color.startsWith('#') ? color.toLowerCase() : `#${color.toLowerCase()}`;
+			return {ok: colorsMatch(hex, want, tolerance), detail: `pixel at (${coordinate.join(', ')}) is ${hex}, expected ${want} (±${tolerance})`};
+		}
+
+		const shown = await withTimeout(deps.textShown({
+			action: 'assert', text: c.text, gone: c.gone, role: c.role, app: c.app, window: c.window,
+		} as ResolvedStep), cap, timedOut);
+		return {ok: shown !== Boolean(c.gone), detail: `"${c.text}" ${shown ? (c.gone ? 'is still shown' : 'is shown') : 'is not shown'}`};
+	};
+
+	const runStep = async (step: ScriptStep, i: number, remainingMs: number, at = String(i)): Promise<unknown> => {
 		const r = resolve(step);
-		const label = `step ${i} (${step.action})`;
+		const label = `step ${at} (${step.action})`;
 		const cap = Math.min(remainingMs, step.timeout && step.action !== 'wait_for' ? step.timeout * 1000 : Infinity);
 		const timedOut = () => (cap < remainingMs
 			? new Deadline(`${label} took longer than its timeout of ${step.timeout} s`)
 			: new Deadline(`the script reached its ${maxMs / 1000} s limit during ${label}`, true));
 
 		if (step.action === 'assert') {
-			if (r.pixel) {
-				const hex = await withTimeout(deps.pixelHex(r.pixel.coordinate), cap, timedOut);
-				const tolerance = r.pixel.tolerance ?? defaultPixelTolerance;
-				const want = r.pixel.color.startsWith('#') ? r.pixel.color.toLowerCase() : `#${r.pixel.color.toLowerCase()}`;
-				if (!colorsMatch(hex, want, tolerance)) {
-					throw new Error(`assert failed: pixel at (${r.pixel.coordinate.join(', ')}) is ${hex}, expected ${want} (±${tolerance})`);
-				}
-
-				return {passed: true, hex};
-			}
-
-			const shown = await withTimeout(deps.textShown(r), cap, timedOut);
-			if (shown === Boolean(step.gone)) {
-				throw new Error(`assert failed: "${step.text}" ${step.gone ? 'is still shown' : 'is not shown'}`);
+			const {ok, detail} = await holds(step, cap, timedOut);
+			if (!ok) {
+				throw new Error(`assert failed: ${detail}`);
 			}
 
 			return {passed: true};
+		}
+
+		if (step.action === 'if') {
+			// With a timeout, wait up to that long for the condition before taking the else branch
+			const waitUntil = deps.now() + Math.min((step.timeout ?? 0) * 1000, remainingMs);
+			let met = (await holds(step, remainingMs, timedOut)).ok;
+			while (!met && deps.now() < waitUntil) {
+				// eslint-disable-next-line no-await-in-loop
+				await sleep(conditionPollMs);
+				// eslint-disable-next-line no-await-in-loop
+				met = (await holds(step, remainingMs, timedOut)).ok;
+			}
+
+			const branch = met ? step.then : step.else;
+			if (branch) {
+				await runBlock(branch, `${at}.${met ? 'then' : 'else'}.`, undefined);
+			}
+
+			return {branch: met ? 'then' : (step.else ? 'else' : 'none')};
+		}
+
+		if (step.action === 'repeat') {
+			const times = step.times ?? defaultRepeatTimes;
+			for (let pass = 0; pass < times; pass++) {
+				// eslint-disable-next-line no-await-in-loop
+				if (step.until && (await holds(step.until, remainingMs, timedOut)).ok) {
+					return {passes: pass};
+				}
+
+				// eslint-disable-next-line no-await-in-loop
+				await runBlock(step.steps!, `${at}.steps.`, pass + 1);
+			}
+
+			if (step.until) {
+				const last = await holds(step.until, remainingMs, timedOut);
+				if (!last.ok) {
+					throw new Error(`repeat ran ${times} times and its until still doesn't hold: ${last.detail}`);
+				}
+			}
+
+			return {passes: times};
+		}
+
+		if (step.action === 'try') {
+			try {
+				await runBlock(step.steps!, `${at}.steps.`, undefined);
+				return {caught: false};
+			} catch (error) {
+				if (error instanceof Deadline && error.script) {
+					throw error;
+				}
+
+				const message = error instanceof BlockFailure ? `${error.at}: ${error.message}` : (error as Error).message;
+				if (step.catch) {
+					await runBlock(step.catch, `${at}.catch.`, undefined);
+				}
+
+				return {caught: message};
+			}
 		}
 
 		if (step.action === 'wait_for') {
@@ -542,52 +749,99 @@ export async function runScript(
 		return out;
 	};
 
-	for (const [i, step] of script.steps.entries()) {
+	/** Run one step with its retries, saving and recording it. Throws a BlockFailure if it fails and isn't optional. */
+	const runOne = async (step: ScriptStep, top: number, at: string): Promise<void> => {
 		const s0 = deps.now();
-		const remainingMs = maxMs - (s0 - t0 - pausedMs);
 		try {
-			if (remainingMs <= 0) {
-				throw new Deadline(`the script reached its ${maxMs / 1000} s limit before step ${i}`, true);
-			}
-
-			deps.onStep?.(i, total, step);
-			// eslint-disable-next-line no-await-in-loop
-			const raw = await runStep(step, i, remainingMs);
-			if (step.save_as) {
-				const v = savedValue(step.action, raw);
-				if (!v) {
-					throw new Error(`nothing matched "${step.text}", so there is nothing to save as "$${step.save_as}"`);
+			for (let attempt = 0; ; attempt++) {
+				const remainingMs = maxMs - (deps.now() - t0 - pausedMs);
+				if (remainingMs <= 0) {
+					throw new Deadline(`the script reached its ${maxMs / 1000} s limit before step ${at}`, true);
 				}
 
-				saved.set(step.save_as, v);
-			}
+				try {
+					deps.onStep?.(top, total, step);
+					// eslint-disable-next-line no-await-in-loop
+					const raw = await runStep(step, top, remainingMs, at);
+					if (step.save_as) {
+						const v = savedValue(step.action, raw);
+						if (!v) {
+							throw new Error(`nothing matched "${step.text ?? step.any?.join('" or "')}", so there is nothing to save as "$${step.save_as}"`);
+						}
 
-			const record: StepRecord = {i, action: step.action, ms: Math.round(deps.now() - s0)};
-			if (step.action === 'ui_tree' && typeof raw === 'string') {
-				trees.push({i, text: clip(raw, maxTreeChars)});
-				record.result = 'ui_tree text below';
-			} else {
-				const result = step.action === 'assert' ? raw : summarize(step.action, raw);
-				if (result !== undefined) {
-					record.result = result;
+						saved.set(step.save_as, v);
+					}
+
+					const record: StepRecord = {
+						i: top, ...(at === String(top) ? {} : {at}), action: step.action, ms: Math.round(deps.now() - s0),
+					};
+					if (step.action === 'ui_tree' && typeof raw === 'string') {
+						trees.push({i: top, text: clip(raw, maxTreeChars)});
+						record.result = 'ui_tree text below';
+					} else {
+						const result = ['assert', 'if', 'repeat', 'try'].includes(step.action) ? raw : summarize(step.action, raw);
+						if (result !== undefined) {
+							record.result = attempt > 0 ? {...(result as object), attempts: attempt + 1} : result;
+						} else if (attempt > 0) {
+							record.result = {attempts: attempt + 1};
+						}
+					}
+
+					records.push(record);
+					return;
+				} catch (error) {
+					// A failure inside a block has already been through its own step's retries
+					const retryable = !(error instanceof BlockFailure) && !(error instanceof Deadline && error.script);
+					if (!retryable || attempt >= (step.retry ?? 0)) {
+						throw error;
+					}
+
+					// eslint-disable-next-line no-await-in-loop
+					await sleep(retryDelayMs);
 				}
 			}
-
-			records.push(record);
 		} catch (error) {
+			if (error instanceof BlockFailure) {
+				throw error;
+			}
+
 			const {message} = error as Error;
 			if (!step.optional || (error instanceof Deadline && error.script)) {
-				failure = {i, action: step.action, error: message};
-				break;
+				throw new BlockFailure(top, at, step.action, message, error instanceof Deadline && error.script);
 			}
 
 			records.push({
-				i, action: step.action, ms: Math.round(deps.now() - s0), skipped: message,
+				i: top, ...(at === String(top) ? {} : {at}), action: step.action, ms: Math.round(deps.now() - s0), skipped: message,
 			});
 		}
+	};
 
-		// eslint-disable-next-line no-await-in-loop
-		await pause(opts.paceMs);
+	/** Run a block of steps; `prefix` is its path ("4.then."), `pass` a repeat's pass number. */
+	const runBlock = async (block: ScriptStep[], prefix: string, pass: number | undefined): Promise<void> => {
+		for (const [j, step] of block.entries()) {
+			const at = `${prefix}${j}${pass === undefined ? '' : `#${pass}`}`;
+			const top = Number(prefix.split('.')[0] || j);
+			// eslint-disable-next-line no-await-in-loop
+			await runOne(step, prefix ? top : j, at);
+			if (prefix) {
+				continue;
+			}
+
+			// eslint-disable-next-line no-await-in-loop
+			await pause(opts.paceMs);
+		}
+	};
+
+	try {
+		await runBlock(script.steps, '', undefined);
+	} catch (error) {
+		if (!(error instanceof BlockFailure)) {
+			throw error;
+		}
+
+		failure = {
+			i: error.top, at: error.at, action: error.action, error: error.message,
+		};
 	}
 
 	// Release what the script left held, in reverse order; a failing release doesn't stop the rest
@@ -624,6 +878,7 @@ export async function runScript(
 	const result: ScriptResult = {
 		ok: false,
 		failed_step: failure.i,
+		...(failure.at === String(failure.i) ? {} : {failed_at: failure.at}),
 		failed_action: failure.action,
 		error: failure.error,
 		steps_done: records.filter((r) => !r.skipped).length,
