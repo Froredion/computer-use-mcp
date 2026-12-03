@@ -1,31 +1,70 @@
-# Real-screen benchmark (macOS)
+# Real-screen benchmark
 
-The same GUI jobs done by Claude through the original screenshot-driven server (this repo at
-`0c9d517`, the last commit before the fork) and through this one, on a real screen, timed end to
-end. Each run is a fresh headless Claude Code session with only that server connected; the result
-is checked by script (the answer, or the saved file), and the app is quit afterwards.
+Does this fork make an agent faster at real GUI work? This runs the same macOS jobs through the
+original screenshot-driven server ([domdomegg/computer-use-mcp](https://github.com/domdomegg/computer-use-mcp)
+as of `0c9d517`, the commit this fork started from) and through this one, on a real screen, and
+times them end to end.
 
-```sh
-git worktree add --detach ../cu-bench-upstream 0c9d517   # then build it: npx tsc --project tsconfig.build.json
-npm run build
-node bench/real/run.mjs --upstream ../cu-bench-upstream/dist/main.js --reps 2
-```
+## Results
 
-It drives this Mac's screen, and the baseline sends full screenshots to the model: run it only with
-nothing private on screen. It refuses to start while any of its apps (Calculator, TextEdit, Safari,
-System Settings) is running, since it quits them between runs.
+2026-12-03, Claude Sonnet 5.5, a Mac mini (macOS 27, 2560×1440), 2 runs per job and setup. All 24 runs passed.
 
-## Results, 2026-12-03 (Sonnet 5.5, 2 runs per task and setup, all 24 passed)
-
-| Task | Original server | Ours, empty memory | Ours, with memory |
+| Job | Original | This fork, empty memory | This fork, with memory |
 | --- | --- | --- | --- |
 | Calculator: 4821 × 37 | 6.5 s, 3 calls | 6.2 s, 2 calls | 6.8 s, 2 calls |
-| TextEdit: type a note, save it via the Save dialog | 48.6 s, 29.5 calls | 18.9 s, 3.5 calls | 17.6 s, 5.5 calls |
+| TextEdit: type a note, save it through the Save dialog | 48.6 s, 29.5 calls | 18.9 s, 3.5 calls | 17.6 s, 5.5 calls |
 | Safari: open example.com, follow its link | 14.8 s, 9.5 calls | 15.7 s, 2 calls* | 14.4 s, 1.5 calls* |
 | System Settings: read the macOS version | 8.2 s, 4 calls | 6.7 s, 2 calls | 5.4 s, 1 call |
-| **Average** | **19.5 s, 11.5 calls, 7 screenshots, $0.084** | **11.9 s, 2.4 calls, 0.3 screenshots, $0.036** | **11.1 s, 2.5 calls, 0 screenshots, $0.032** |
+| **Average per job** | **19.5 s, 11.5 calls, 7 screenshots, $0.084** | **11.9 s, 2.4 calls, 0.3 screenshots, $0.036** | **11.1 s, 2.5 calls, 0 screenshots, $0.032** |
 
-\* One run of each sat out a 15 s timeout: the model waited for "Example Domain" to go, but the next
-page's heading "Example Domains" contains it; the run with memory then replayed that kept script.
-The other runs took 6.6 s and 6.1 s. Fixed since: scripts with a failed or timed-out step are no
-longer kept, and the timeout now names what still matches.
+\* One run of each sat out a 15 s timeout. The model waited for "Example Domain" to go away, but the
+next page's heading, "Example Domains", contains it; the run with memory then replayed that kept
+script. The other runs took 6.6 s and 6.1 s. Fixed since: memory no longer keeps a script with a
+failed or timed-out step, and the timeout now names what still matches.
+
+What it shows:
+
+- Short jobs barely change: Calculator takes about 6 s either way, since most of it is the model thinking.
+- The gain grows with the steps. Saving a document through the Save dialog took 2.6 times less time
+  and 5 to 8 times fewer calls, and the original's two runs of it varied from 25 s to 72 s.
+- With memory, a job done before is often one call: the script kept from the earlier run is replayed.
+
+Caveats: 2 runs per cell on one Mac; timings vary from run to run (most for the original), and with
+the model and its load. Treat it as a direction and a magnitude, not a precise ratio. Windows isn't
+benchmarked here.
+
+## Method
+
+Each run:
+
+1. Opens the job's app, freshly, and empties `~/cu-bench`.
+2. Starts a headless Claude Code session: `claude -p "<job>"` with only the server under test connected
+   (`--strict-mcp-config`), no built-in tools (`--tools ""`), no user settings (`--setting-sources project`),
+   so nothing but the server's own tools and instructions is in play.
+3. Checks the result by script: the answer for Calculator, Safari and System Settings, the saved
+   file's text for TextEdit. The model's own claim of success doesn't count.
+4. Records wall time, tool calls, screenshots, turns and cost (from Claude Code's `stream-json`
+   output), and quits the app.
+
+The setups are `upstream` (the original server), `ours-cold` (this one, with an empty memory) and
+`ours-warm` (this one, with the memory its `ours-cold` run of the same job left behind). Each prompt
+also tells the model to work only in the job's app.
+
+## Running it
+
+Needs a Mac, the [Claude Code CLI](https://docs.claude.com/en/docs/claude-code) signed in, and
+Accessibility and Screen Recording permission for the terminal you run it from (the servers act
+through it). The original server sends full screenshots to the model, so run it with nothing private
+on screen. It won't start while Calculator, TextEdit, Safari or System Settings is running, since it
+quits them between runs. About 30 minutes and US$2 for the full set.
+
+```sh
+npm install
+npm run build          # this server
+npm run bench:setup    # the original, built from this repo's history into .bench-baseline/
+npm run bench:real -- --reps 2
+npm run bench:real -- --only T2 --reps 1 --conditions upstream,ours-cold   # a quick comparison
+```
+
+It prints a table per job and overall, and writes `results.jsonl`; each run's full event log is kept
+in the folder its record names (`run_dir`), so a slow or failed run can be read back call by call.
