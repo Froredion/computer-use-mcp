@@ -57,13 +57,31 @@ export async function uiTree(target: Target, space: ScreenSpace): Promise<string
  * keys and clicks that follow go there. Errors if the system refused, rather than letting input land
  * on whatever else is in front.
  */
-export async function focusApp(target: Target, space: ScreenSpace) {
+export async function focusApp(target: Target, space: ScreenSpace, waitSeconds = defaultFocusWaitSeconds) {
 	if (!target.app) {
 		throw new Error('app required for focus_app');
 	}
 
 	const t0 = performance.now();
-	const r = await helperCall<{app: string; title: string; front: boolean; window?: Rect; dialog?: string; in_front?: string; in_front_elevated?: boolean}>('activate', {app: target.app, window: target.window});
+	// An app just opened (open, then focus_app) has no window for a moment: wait for it rather than fail
+	const deadline = t0 + (waitSeconds * 1000);
+	type Activated = {app: string; title: string; front: boolean; window?: Rect; dialog?: string; in_front?: string; in_front_elevated?: boolean};
+	let r: Activated;
+	for (;;) {
+		try {
+			// eslint-disable-next-line no-await-in-loop
+			r = await helperCall<Activated>('activate', {app: target.app, window: target.window});
+			break;
+		} catch (error) {
+			if (!isMissingTarget(error) || performance.now() >= deadline) {
+				throw error;
+			}
+
+			// eslint-disable-next-line no-await-in-loop
+			await sleep(150);
+		}
+	}
+
 	if (!r.front) {
 		if (r.in_front_elevated) {
 			throw new Error(`${r.app} could not be brought to the front: ${r.in_front} is in front and runs as administrator, and Windows blocks a normal process from taking focus from it or sending it input. Minimize or close that window (a person has to), or run the server as administrator.`);
@@ -76,6 +94,9 @@ export async function focusApp(target: Target, space: ScreenSpace) {
 		app: r.app, window: r.title, ...(r.dialog === undefined ? {} : {dialog: `its dialog "${r.dialog}" has the focus`}), ...(r.window ? {box: (({x, y, width, height}) => [x, y, width, height])(toScreenshotBox(r.window, space.scale))} : {}), ms: ms(t0),
 	};
 }
+
+/** How long focus_app waits for an app that isn't running or has no window yet. */
+export const defaultFocusWaitSeconds = 5;
 
 /** The app or window to read isn't there (yet): for wait_for that means the text isn't showing. */
 const isMissingTarget = (error: unknown) => error instanceof HelperError && (error.code === 'no_app' || error.code === 'no_window');
