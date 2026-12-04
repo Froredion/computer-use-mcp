@@ -1,7 +1,7 @@
 import {spawn} from 'node:child_process';
 
 /*
- * type_secret: types a login the Superbullet VMs panel staged on this VM's agent into an app's own sign-in window,
+ * type_secret: types a login a VM panel staged on this machine's local agent into an app's own sign-in window,
  * without the value ever reaching the model. The model clicks the field; this checks the foreground window belongs to
  * the app (its program's name, and an Authenticode signature by the app's maker), takes the value from the agent on
  * 127.0.0.1, and types it with SendInput, stopping the moment focus leaves that window. The answer says only whether it
@@ -16,10 +16,10 @@ export const SECRET_TARGETS = {
 export type SecretService = keyof typeof SECRET_TARGETS;
 export type SecretField = 'username' | 'password';
 
-/** The panel agent on this VM (install.ps1 runs it on 127.0.0.1:45711). */
-const AGENT_URL = process.env.SB_AGENT_URL || 'http://127.0.0.1:45711';
+/** The panel agent on this machine (install.ps1 runs it on 127.0.0.1:45711). SB_AGENT_URL is the older name. */
+const AGENT_URL = process.env.COMPUTER_USE_MCP_SECRET_AGENT_URL || process.env.SB_AGENT_URL || 'http://127.0.0.1:45711';
 
-// Checks the foreground window (and with SB_MODE=type, types standard input into it, one UTF-16 unit at a time,
+// Checks the foreground window (and with CU_MODE=type, types standard input into it, one UTF-16 unit at a time,
 // re-checking the window before each). Prints one JSON line. The value only ever arrives on standard input.
 const SCRIPT = String.raw`
 $ErrorActionPreference = 'Stop'
@@ -54,12 +54,12 @@ $path = $null
 try { $path = (Get-Process -Id $procId).Path } catch {}
 if (-not $path) { Answer $false 'The foreground window belongs to a program whose path cannot be read.' }
 $name = [IO.Path]::GetFileName($path)
-$allowed = $env:SB_PROGRAMS -split '\|'
-if (-not ($allowed | Where-Object { $_ -ieq $name })) { Answer $false ('The foreground window is ' + $name + ', not ' + $env:SB_APP + '. Click the field in ' + $env:SB_APP + '''s sign-in window first.') }
+$allowed = $env:CU_PROGRAMS -split '\|'
+if (-not ($allowed | Where-Object { $_ -ieq $name })) { Answer $false ('The foreground window is ' + $name + ', not ' + $env:CU_APP + '. Click the field in ' + $env:CU_APP + '''s sign-in window first.') }
 $signature = Get-AuthenticodeSignature -LiteralPath $path
 $subject = if ($signature.SignerCertificate) { $signature.SignerCertificate.Subject } else { '' }
-if ($signature.Status -ne 'Valid' -or $subject -notmatch ('(^|, )O=' + [regex]::Escape($env:SB_SIGNER) + '(,|$)')) { Answer $false ($name + ' is not validly signed by ' + $env:SB_SIGNER + '.') }
-if ($env:SB_MODE -ne 'type') { Answer $true 'ready' }
+if ($signature.Status -ne 'Valid' -or $subject -notmatch ('(^|, )O=' + [regex]::Escape($env:CU_SIGNER) + '(,|$)')) { Answer $false ($name + ' is not validly signed by ' + $env:CU_SIGNER + '.') }
+if ($env:CU_MODE -ne 'type') { Answer $true 'ready' }
 [Console]::InputEncoding = [Text.UTF8Encoding]::new($false)
 $value = [Console]::In.ReadToEnd()
 $typed = 0
@@ -81,7 +81,7 @@ async function runScript(service: SecretService, mode: 'check' | 'type', input =
 	return new Promise((resolve, reject) => {
 		const child = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', ENCODED_SCRIPT], {
 			env: {
-				...process.env, SB_MODE: mode, SB_PROGRAMS: target.programs.join('|'), SB_SIGNER: target.signer, SB_APP: target.app,
+				...process.env, CU_MODE: mode, CU_PROGRAMS: target.programs.join('|'), CU_SIGNER: target.signer, CU_APP: target.app,
 			},
 			windowsHide: true,
 		});
