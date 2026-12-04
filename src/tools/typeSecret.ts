@@ -9,7 +9,7 @@ export function registerTypeSecret(server: McpServer): void {
 		{
 			title: 'Type a staged login',
 			description: [
-				'Types a login the Superbullet VMs panel keeps into an app\'s sign-in window, without showing it to you.',
+				'Types a login that your VM panel keeps into an app\'s sign-in window, without showing it to you.',
 				'Someone presses "Sign the VM in" on the login in the panel first; it is then ready on this VM for 15 minutes.',
 				'Click the field (username or password) in the app\'s own sign-in window, then call this with that field.',
 				'It refuses unless the foreground window is the app\'s (Roblox Studio for service "roblox", signed by Roblox Corporation),',
