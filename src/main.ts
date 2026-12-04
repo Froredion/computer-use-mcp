@@ -19,7 +19,9 @@ import {StdioServerTransport} from '@modelcontextprotocol/sdk/server/stdio.js';
 import {StreamableHTTPServerTransport} from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import express from 'express';
 import {createServer} from './index.js';
-import {bundleFromDir, refreshFleet} from './utils/fleet.js';
+import {bundleFromDir, loadFleet, refreshFleet} from './utils/fleet.js';
+import {MemoryStore, memoryDir, workflowLine} from './utils/memory.js';
+import {parseRunArgs, type RunArgs} from './utils/cli.js';
 
 function setupSignalHandlers(cleanup: () => Promise<void>): void {
 	process.on('SIGINT', async () => {
@@ -43,6 +45,43 @@ function setupSignalHandlers(cleanup: () => Promise<void>): void {
 
 		process.stdout.write(`${JSON.stringify(bundleFromDir(dir, process.argv[4]), null, '\t')}\n`);
 		return;
+	}
+
+	// `computer-use-mcp list` / `computer-use-mcp run NAME [param=value ...] [--show]`: replay saved
+	// workflows with no model involved, e.g. from a scheduler or a VM panel, in milliseconds instead
+	// of a model session's seconds per step
+	if (process.argv[2] === 'list' || process.argv[2] === 'run') {
+		const status = await refreshFleet();
+		if (status) {
+			console.error(`computer-use-mcp: ${status}`);
+		}
+
+		const memory = new MemoryStore(memoryDir(), loadFleet());
+		if (process.argv[2] === 'list') {
+			const lines = [...memory.listWorkflows(), ...memory.listRecent()].map((w) => `${workflowLine(w)}${w.source === 'local' ? '' : ` (${w.source})`}`);
+			process.stdout.write(lines.length > 0 ? `${lines.join('\n')}\n` : `Nothing saved yet in ${memory.dir}\n`);
+			process.exit(0);
+		}
+
+		let args: RunArgs;
+		try {
+			args = parseRunArgs(process.argv.slice(3));
+		} catch (error) {
+			console.error((error as Error).message);
+			process.exit(2);
+		}
+
+		try {
+			const {runWorkflow} = await import('./tools/computer.js');
+			const result = await runWorkflow(memory, args.name, args.params, {show: args.show, pace_ms: args.paceMs});
+			// A screenshot is for a model; on a terminal it's just noise
+			delete result.fail_screenshot;
+			process.stdout.write(`${JSON.stringify(result)}\n`);
+			process.exit(result.ok ? 0 : 1);
+		} catch (error) {
+			console.error(`computer-use-mcp run: ${error instanceof Error ? error.message : String(error)}`);
+			process.exit(2);
+		}
 	}
 
 	// A fleet memory served over HTTP is fetched once here and cached; sessions read the cache

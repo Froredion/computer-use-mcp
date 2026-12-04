@@ -146,7 +146,7 @@ const actionDescription = `The action:
 * click_text: find, then click the best match (button, index, offset [dx, dy] to click beside it). A covered button/link/checkbox is pressed through Accessibility instead. Errors listing candidates on a tie unless index is given
 * wait_for: poll locally until text appears (gone: true: disappears), or change: {region?} sees pixels change, up to timeout s
 * pixel: colour at coordinate as "#rrggbb"
-* focus_app: bring app (window optional) to the front with keyboard focus; do it before typing into an app that may not be in front
+* focus_app: bring app (window optional) to the front with keyboard focus, waiting up to timeout s (default 5) for one still starting; do it before typing into an app that may not be in front
 * open (text: a URL, file or folder path, or an app's name; app: open it with that app): faster than clicking through the Dock, Start menu or Spotlight. Follow with wait_for
 * paste (text): put text in through the clipboard with one ⌘V/Ctrl+V, far faster than type for long text; the clipboard is restored after
 * clipboard_get, clipboard_set (text)
@@ -328,6 +328,35 @@ type ActionArgs = {
 	any?: string[] | undefined;
 };
 
+/**
+ * Run a saved workflow (or a recent.* script memory kept) with no model involved, for
+ * `computer-use-mcp run`: the same validation, runner, overlay and run counting as run_script.
+ */
+export async function runWorkflow(
+	memory: MemoryStore,
+	name: string,
+	params: Record<string, string> = {},
+	opts: {show?: boolean | undefined; pace_ms?: number | undefined} = {},
+): Promise<ScriptResult & {workflow: string}> {
+	const saved = memory.getWorkflow(name);
+	if (!saved) {
+		throw new Error(`No saved workflow named "${name}". \`computer-use-mcp list\` shows what is saved.`);
+	}
+
+	const space = await getSpace();
+	const show = new Presenter(overlaySettings({show: opts.show}));
+	const pace = paceSettings({pace_ms: opts.pace_ms});
+	await show.ready();
+	const validated = validateScript(fillParams(saved.steps, params, saved.params), space);
+	if (validated.usesPerception) {
+		assertPerceptionSupported();
+	}
+
+	const result = await runScript(validated, scriptDeps(space, show, {goal: saved.description, pace}), {paceMs: pace.paceMs, holdMs: pace.holdMs});
+	memory.recordRun(saved.name, result.ok);
+	return {...result, workflow: saved.name};
+}
+
 async function getSpace(): Promise<ScreenSpace> {
 	const scale = await getApiToLogicalScale();
 	return {scale, width: await screen.width(), height: await screen.height()};
@@ -402,7 +431,7 @@ async function performAction(args: ActionArgs, space: ScreenSpace, show: Present
 		}
 
 		case 'focus_app':
-			return jsonResult(await focusApp({app, window}, space));
+			return jsonResult(await focusApp({app, window}, space, timeout));
 
 		case 'open':
 			if (!text) {
