@@ -29,15 +29,20 @@ describe('app_script', () => {
 		process.env.COMPUTER_USE_MCP_ALLOW_APP_SCRIPTS = '';
 	});
 
-	it('is off unless the server allows it', async () => {
-		expect(appScriptsAllowed()).toBe(false);
-		await expect(appScript('return 1')).rejects.toThrow(/opt-in.*COMPUTER_USE_MCP_ALLOW_APP_SCRIPTS=1/);
+	it('is on unless the server turns it off', async () => {
+		expect(appScriptsAllowed()).toBe(true);
+		for (const off of ['0', 'false', 'No', ' off ']) {
+			process.env[appScriptsEnv] = off;
+			expect(appScriptsAllowed()).toBe(false);
+		}
+
+		process.env[appScriptsEnv] = '0';
+		await expect(appScript('return 1')).rejects.toThrow(/turned off on this server \(COMPUTER_USE_MCP_ALLOW_APP_SCRIPTS=0\)/);
 		process.env[appScriptsEnv] = 'yes';
 		expect(appScriptsAllowed()).toBe(true);
 	});
 
-	it.runIf(process.platform === 'darwin')('runs AppleScript and JXA on macOS when allowed', async () => {
-		process.env[appScriptsEnv] = '1';
+	it.runIf(process.platform === 'darwin')('runs AppleScript and JXA on macOS with no setting at all', async () => {
 		expect(await appScript('return 6 * 7')).toEqual({output: '42'});
 		expect(await appScript('[1, 2].map((x) => x * 2).join(",")', 'jxa')).toEqual({output: '2,4'});
 		await expect(appScript('Write-Output 1', 'powershell')).rejects.toThrow(/Windows only/);

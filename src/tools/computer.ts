@@ -150,7 +150,7 @@ const actionDescription = `The action:
 * open (text: a URL, file or folder path, or an app's name; app: open it with that app): faster than clicking through the Dock, Start menu or Spotlight. Follow with wait_for
 * paste (text): put text in through the clipboard with one ⌘V/Ctrl+V, far faster than type for long text; the clipboard is restored after
 * clipboard_get, clipboard_set (text)
-* app_script (text: the script; language: applescript, jxa or powershell, default for the platform): run it and return its output. Off unless the server allows it
+* app_script (text: the script; language: applescript, jxa or powershell, default for the platform): run it and return its output (unless the server turns it off)
 * run_script: a whole job in one call (see script). run_sequence: timed, simultaneous input (see sequence)
 ui_tree, find, click_text, wait_for, pixel and focus_app work on macOS and Windows.`;
 
