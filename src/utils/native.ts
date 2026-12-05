@@ -7,7 +7,7 @@ import {join} from 'node:path';
 
 /*
  * Working with apps directly instead of through their GUI: open a URL, file or app; read and write
- * the clipboard; and (opt-in) run an AppleScript/JXA or PowerShell script. Research on GUI agents
+ * the clipboard; and run an AppleScript/JXA or PowerShell script. Research on GUI agents
  * (UFO2, CoAct-1) found that mixing such calls into GUI work cuts steps by half or more: "open
  * Calculator" is one call instead of a Spotlight search, and a long text goes in with one paste
  * instead of being typed key by key.
@@ -20,8 +20,13 @@ import {join} from 'node:path';
 export const appScriptsEnv = 'COMPUTER_USE_MCP_ALLOW_APP_SCRIPTS';
 export const maxOutputChars = 4000;
 
+/**
+ * On unless COMPUTER_USE_MCP_ALLOW_APP_SCRIPTS is 0/false/no/off. A script has the account's full
+ * access, but so does the rest of this tool (it can open a terminal and type), so an opt-in protected
+ * little and got in the way; a server that should be limited to the GUI can still turn it off.
+ */
 export function appScriptsAllowed(): boolean {
-	return /^(1|true|yes|on)$/i.test(process.env[appScriptsEnv] ?? '');
+	return !/^(0|false|no|off)$/i.test((process.env[appScriptsEnv] ?? '').trim());
 }
 
 type Run = {stdout: string; stderr: string};
@@ -195,10 +200,10 @@ export function defaultLanguage(platform = process.platform): ScriptLanguage {
 	return platform === 'win32' ? 'powershell' : 'applescript';
 }
 
-/** Run an AppleScript/JXA (macOS) or PowerShell (Windows) script and return its output. Opt-in (appScriptsAllowed). */
+/** Run an AppleScript/JXA (macOS) or PowerShell (Windows) script and return its output, unless turned off (appScriptsAllowed). */
 export async function appScript(code: string, language: ScriptLanguage = defaultLanguage(), timeoutMs = 30_000): Promise<{output: string; truncated?: true}> {
 	if (!appScriptsAllowed()) {
-		throw new Error(`app_script is off. It runs AppleScript or PowerShell with your account's full access, so it's opt-in: set ${appScriptsEnv}=1 in the server's environment to allow it.`);
+		throw new Error(`app_script is turned off on this server (${appScriptsEnv}=${process.env[appScriptsEnv]}). Do the job through the GUI instead.`);
 	}
 
 	let stdout: string;
