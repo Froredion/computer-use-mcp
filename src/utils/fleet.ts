@@ -24,6 +24,31 @@ import {
  */
 
 export const fleetEnv = 'COMPUTER_USE_MCP_FLEET_MEMORY';
+
+/**
+ * The VM panel agent on this machine serves the fleet's memory at /api/fleet-memory, fetched from the
+ * panel with the machine's own credentials, so VMs need no setting. Same agent type_secret uses.
+ */
+export function localAgentFleetUrl(env: NodeJS.ProcessEnv = process.env): string {
+	const base = (env.COMPUTER_USE_MCP_SECRET_AGENT_URL || env.SB_AGENT_URL || 'http://127.0.0.1:45711').replace(/\/+$/, '');
+	return `${base}/api/fleet-memory`;
+}
+
+/**
+ * Where the fleet memory comes from: COMPUTER_USE_MCP_FLEET_MEMORY if set ("off" turns it off),
+ * else the local panel agent. `auto` marks the agent fallback, which stays quiet on machines without one.
+ */
+export function fleetSource(env: NodeJS.ProcessEnv = process.env): {spec: string; auto: boolean} | undefined {
+	const value = env[fleetEnv]?.trim();
+	if (value && /^(0|off|none|false)$/i.test(value)) {
+		return undefined;
+	}
+
+	return value ? {spec: value, auto: false} : {spec: localAgentFleetUrl(env), auto: true};
+}
+
+/** How long start-up waits for the local agent: it answers in milliseconds when it's there. */
+export const autoTimeoutMs = 1500;
 export const maxBundleBytes = 2_000_000;
 
 const workflowSchema = z.object({
@@ -93,7 +118,8 @@ export function bundleFromDir(dir: string, version?: string): Bundle {
  * the last refreshFleet for a URL. Undefined when none is configured or nothing is cached yet. Never
  * throws: a broken fleet memory must not stop the server from starting.
  */
-export function loadFleet(spec = process.env[fleetEnv], dir = memoryDir()): Fleet | undefined {
+export function loadFleet(given?: string, dir = memoryDir()): Fleet | undefined {
+	const spec = given ?? fleetSource()?.spec;
 	if (!spec) {
 		return undefined;
 	}
@@ -113,21 +139,29 @@ export function loadFleet(spec = process.env[fleetEnv], dir = memoryDir()): Flee
 
 /**
  * For a URL, fetch the bundle and cache it for loadFleet. Gives up after `timeoutMs`, keeping the
- * previous copy. Returns what happened, for the log (empty when there's no URL to fetch); never throws.
+ * previous copy. Returns what happened, for the log (empty when there's no URL to fetch, or when the
+ * local-agent fallback finds no agent); never throws. With no `given` URL, uses fleetSource().
  */
-export async function refreshFleet(spec = process.env[fleetEnv], dir = memoryDir(), timeoutMs = 3000): Promise<string> {
-	if (!spec || !isUrl(spec)) {
+export async function refreshFleet(given?: string, dir = memoryDir(), timeoutMs?: number): Promise<string> {
+	const source = given === undefined ? fleetSource() : {spec: given, auto: false};
+	if (!source || !isUrl(source.spec)) {
 		return '';
 	}
 
+	const {spec, auto} = source;
 	try {
 		const token = process.env.COMPUTER_USE_MCP_FLEET_TOKEN;
 		const response = await fetch(spec, {
-			signal: AbortSignal.timeout(timeoutMs),
-			headers: token ? {authorization: `Bearer ${token}`} : {},
+			signal: AbortSignal.timeout(timeoutMs ?? (auto ? autoTimeoutMs : 3000)),
+			headers: token && !auto ? {authorization: `Bearer ${token}`} : {},
 		});
 		if (!response.ok) {
 			throw new Error(`HTTP ${response.status}`);
+		}
+
+		// Another app on that port (a web app's page, say) isn't a fleet memory
+		if (!/json/i.test(response.headers.get('content-type') ?? '')) {
+			throw new Error('not a JSON bundle');
 		}
 
 		const text = await response.text();
@@ -142,7 +176,13 @@ export async function refreshFleet(spec = process.env[fleetEnv], dir = memoryDir
 		renameSync(tmp, cachePath(dir));
 		return `fleet memory ${fleet.version ?? ''} updated: ${fleet.workflows.length} workflows, ${fleet.notes.length} apps with notes`.replace('  ', ' ');
 	} catch (error) {
+		const cached = existsSync(cachePath(dir));
+		// No panel agent here (or not one that serves fleet memory): nothing to say
+		if (auto && !cached) {
+			return '';
+		}
+
 		const why = error instanceof Error ? error.message : String(error);
-		return `fleet memory not updated (${why}); ${existsSync(cachePath(dir)) ? 'using the cached copy' : 'none cached yet'}`;
+		return `fleet memory not updated (${why}); ${cached ? 'using the cached copy' : 'none cached yet'}`;
 	}
 }
