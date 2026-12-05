@@ -7,7 +7,7 @@ import {
 } from 'vitest';
 import {MemoryStore, buildInstructions} from './memory.js';
 import {
-	bundleFromDir, loadFleet, parseBundle, refreshFleet,
+	bundleFromDir, fleetSource, loadFleet, localAgentFleetUrl, parseBundle, refreshFleet,
 } from './fleet.js';
 
 let root: string;
@@ -152,5 +152,59 @@ describe('fleet memory from a URL', () => {
 		body = '{"workflows": 5}';
 		expect(await refreshFleet(url, localDir)).toMatch(/not updated .*valid bundle/);
 		expect(loadFleet(url, localDir)?.workflows.map((w) => w.name)).toEqual(['a']);
+	});
+});
+
+describe('the local panel agent as the default source', () => {
+	let server: Server;
+	let port = 0;
+	let reply: {status: number; type: string; body: string} = {status: 200, type: 'application/json', body: ''};
+	const saved = {...process.env};
+	beforeEach(async () => {
+		server = createServer((req, res) => {
+			res.writeHead(req.url === '/api/fleet-memory' ? reply.status : 404, {'content-type': reply.type}).end(reply.body);
+		});
+		await new Promise<void>((resolve) => {
+			server.listen(0, '127.0.0.1', resolve);
+		});
+		const address = server.address();
+		port = typeof address === 'object' && address ? address.port : 0;
+		delete process.env.COMPUTER_USE_MCP_FLEET_MEMORY;
+		process.env.COMPUTER_USE_MCP_SECRET_AGENT_URL = `http://127.0.0.1:${port}`;
+	});
+	afterEach(async () => {
+		process.env = {...saved};
+		await new Promise((resolve) => {
+			server.close(resolve);
+		});
+	});
+
+	it('is used when nothing is set, and a setting or "off" overrides it', () => {
+		expect(fleetSource()).toEqual({spec: `http://127.0.0.1:${port}/api/fleet-memory`, auto: true});
+		expect(localAgentFleetUrl({SB_AGENT_URL: 'http://127.0.0.1:9/'})).toBe('http://127.0.0.1:9/api/fleet-memory');
+		expect(localAgentFleetUrl({})).toBe('http://127.0.0.1:45711/api/fleet-memory');
+		expect(fleetSource({COMPUTER_USE_MCP_FLEET_MEMORY: '/srv/fleet'})).toEqual({spec: '/srv/fleet', auto: false});
+		expect(fleetSource({COMPUTER_USE_MCP_FLEET_MEMORY: 'off'})).toBeUndefined();
+	});
+
+	it('fetches and caches what the agent serves, with no setting', async () => {
+		reply = {status: 200, type: 'application/json; charset=utf-8', body: JSON.stringify({version: '9', workflows: [wf('chrome.open_url')]})};
+		expect(await refreshFleet(undefined, localDir)).toMatch(/fleet memory 9 updated: 1 workflows/);
+		expect(loadFleet(undefined, localDir)?.workflows.map((w) => w.name)).toEqual(['chrome.open_url']);
+	});
+
+	it('says nothing where there is no agent, or the port serves something else', async () => {
+		reply = {status: 200, type: 'text/html', body: '<!doctype html><title>Some app</title>'};
+		expect(await refreshFleet(undefined, localDir)).toBe('');
+		reply = {status: 404, type: 'application/json', body: '{}'};
+		expect(await refreshFleet(undefined, localDir)).toBe('');
+		process.env.COMPUTER_USE_MCP_SECRET_AGENT_URL = 'http://127.0.0.1:9';
+		expect(await refreshFleet(undefined, localDir)).toBe('');
+		expect(loadFleet(undefined, localDir)).toBeUndefined();
+	});
+
+	it('still reports problems with a URL that was set explicitly', async () => {
+		reply = {status: 200, type: 'text/html', body: '<html>'};
+		expect(await refreshFleet(`http://127.0.0.1:${port}/api/fleet-memory`, localDir)).toMatch(/not updated \(not a JSON bundle\)/);
 	});
 });
