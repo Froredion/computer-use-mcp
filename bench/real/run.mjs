@@ -1,21 +1,43 @@
 #!/usr/bin/env node
 /* eslint-disable camelcase */
-// Real-screen benchmark (macOS): the same GUI jobs done by Claude through the original screenshot-
-// driven server and through this one, timed end to end. Each run is a fresh headless Claude Code
-// session (`claude -p`) with only that server connected; the job's result is checked by script
-// (the answer, or the saved file) and the apps it used are closed afterwards.
+// Real-screen benchmark (macOS and Windows): the same GUI jobs done by Claude through the original
+// screenshot-driven server and through this one, timed end to end. Each run is a fresh headless
+// Claude Code session (`claude -p`) with only that server connected; the job's result is checked by
+// script (the answer, or the saved file) and the apps it used are closed afterwards. The jobs for
+// each OS are in jobs.mjs: Calculator, a note saved through the Save dialog (TextEdit / Notepad),
+// following a link (Safari / Edge) and reading the OS version from the system settings.
 //
 //   npm run build && npm run bench:setup     (builds this server, and the baseline into .bench-baseline/)
 //   npm run bench:real -- [--reps 2] [--only T1,T3] [--conditions upstream,ours-cold,ours-warm] [--model claude-sonnet-5-5] [--upstream path/to/main.js]
+//   npm run bench:real -- --edge-profile     (Windows: open the bench's Edge profile once, to dismiss its first-run screens)
 //
-// It drives this Mac's real screen: run it only when nothing private is on screen.
-import {execFileSync, spawn} from 'node:child_process';
+// It drives this computer's real screen: run it only when nothing private is on screen.
+import {spawn} from 'node:child_process';
 import {
-	appendFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync,
+	appendFileSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync,
 } from 'node:fs';
 import {homedir, tmpdir} from 'node:os';
 import {dirname, join, resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
+import {
+	edgeProfileDir, macJobs, openEdgeProfile, resolveClaude, sh, windowsJobs,
+} from './jobs.mjs';
+
+if (process.platform !== 'darwin' && process.platform !== 'win32') {
+	console.error('The real-screen benchmark drives macOS or Windows apps (Calculator, a text editor, a browser, the system settings); run it on a Mac or a Windows PC.');
+	process.exit(2);
+}
+
+if (process.argv.includes('--edge-profile')) {
+	if (process.platform !== 'win32') {
+		console.error('--edge-profile is for Windows, where the Edge job runs in its own profile.');
+		process.exit(2);
+	}
+
+	openEdgeProfile('https://example.com');
+	console.log(`Opened Edge with the bench's profile (${edgeProfileDir()}). Dismiss any welcome, sign-in or sync screens, then close it.`);
+	process.exit(0);
+}
 
 const here = dirname(fileURLToPath(import.meta.url));
 const arg = (name, fallback) => {
@@ -36,59 +58,33 @@ mkdirSync(outDir, {recursive: true});
 const resultsPath = join(outDir, 'results.jsonl');
 const benchDir = join(homedir(), 'cu-bench');
 
-const sh = (cmd, args) => {
-	try {
-		return execFileSync(cmd, args, {encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore']}).trim();
-	} catch {
-		return '';
-	}
-};
-
-const quit = (app) => sh('pkill', ['-x', app]);
 const sleep = async (ms) => new Promise((r) => {
 	setTimeout(r, ms);
 });
-const macosVersion = sh('sw_vers', ['-productVersion']);
-const guard = ' Only work in that app; leave every other window alone.';
 
-const tasks = [
-	{
-		id: 'T1-calculator',
-		app: 'Calculator',
-		prompt: `Use the Calculator app, which is open, to work out 4821 × 37, and tell me the result.${guard}`,
-		check: (answer) => /178[,.\s]?377/.test(answer),
-	},
-	{
-		id: 'T2-textedit-save',
-		app: 'TextEdit',
-		prompt: `In TextEdit, which is open, make a new document containing exactly this text: Benchmark note: the quick brown fox jumps over the lazy dog. Then save it in the folder ~/cu-bench with the name note1.${guard}`,
-		check() {
-			const file = readdirSync(benchDir).find((f) => f.startsWith('note1'));
-			return Boolean(file) && sh('textutil', ['-convert', 'txt', '-stdout', join(benchDir, file)]).includes('the quick brown fox jumps over the lazy dog');
-		},
-	},
-	{
-		id: 'T3-safari-link',
-		app: 'Safari',
-		prompt: `In Safari, which is open, go to https://example.com, follow the page's link to learn more, and tell me the main heading of the page that link opens.${guard}`,
-		check: (answer) => /Example Domains/i.test(answer),
-	},
-	{
-		id: 'T4-settings-version',
-		app: 'System Settings',
-		prompt: `In System Settings, which is open, find this Mac's macOS version number (it's under General, then About) and tell me the number.${guard}`,
-		check: (answer) => answer.includes(macosVersion),
-	},
-];
+const platform = process.platform === 'win32' ? windowsJobs({benchDir}) : macJobs({benchDir});
+const {tasks} = platform;
+const claude = resolveClaude();
+// Windows apps (Edge with a fresh profile, Settings) take longer to show their first window
+const openDelay = process.platform === 'win32' ? 4000 : 2500;
 
 /** A clean start: the app freshly opened and in front, the bench folder empty. */
 async function setup(task) {
-	quit(task.app);
+	task.quit();
 	rmSync(benchDir, {recursive: true, force: true});
 	mkdirSync(benchDir, {recursive: true});
 	await sleep(1000);
-	sh('open', ['-a', task.app]);
-	await sleep(2500);
+	task.open();
+	await sleep(openDelay);
+}
+
+/** Stops the run's `claude` and, on Windows, whatever it started (signals don't reach a process tree there). */
+function stop(child) {
+	if (process.platform === 'win32') {
+		sh('taskkill', ['/PID', String(child.pid), '/T', '/F']);
+	} else {
+		child.kill('SIGTERM');
+	}
 }
 
 async function runOne(task, condition, rep, memoryDir) {
@@ -102,7 +98,8 @@ async function runOne(task, condition, rep, memoryDir) {
 	writeFileSync(mcpConfig, JSON.stringify({mcpServers: {cu: {command: process.execPath, args: [server], env}}}));
 
 	const t0 = Date.now();
-	const child = spawn('claude', [
+	const child = spawn(claude.command, [
+		...claude.prefix,
 		'-p',
 		task.prompt,
 		'--model',
@@ -123,12 +120,12 @@ async function runOne(task, condition, rep, memoryDir) {
 		'--verbose',
 		'--max-budget-usd',
 		'2',
-	], {cwd: work, stdio: ['ignore', 'pipe', 'pipe']});
+	], {cwd: work, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true});
 	let out = '';
 	child.stdout.on('data', (d) => {
 		out += d;
 	});
-	const timer = setTimeout(() => child.kill('SIGTERM'), 420_000);
+	const timer = setTimeout(() => stop(child), 420_000);
 	await new Promise((r) => {
 		child.on('close', r);
 	});
@@ -154,6 +151,7 @@ async function runOne(task, condition, rep, memoryDir) {
 
 	const record = {
 		task: task.id,
+		os: platform.os,
 		condition,
 		rep,
 		pass,
@@ -169,13 +167,8 @@ async function runOne(task, condition, rep, memoryDir) {
 	writeFileSync(join(runDir, 'events.jsonl'), out);
 	appendFileSync(resultsPath, `${JSON.stringify(record)}\n`);
 	console.error(`${pass ? 'PASS' : 'FAIL'} ${task.id} ${condition} #${rep}: ${record.wall_s} s, ${record.tool_calls} calls (${record.screenshots} screenshots), $${(record.cost_usd ?? 0).toFixed(3)}`);
-	quit(task.app);
+	task.quit();
 	return record;
-}
-
-if (process.platform !== 'darwin') {
-	console.error('The real-screen benchmark drives macOS apps (Calculator, TextEdit, Safari, System Settings); run it on a Mac.');
-	process.exit(2);
 }
 
 for (const [name, path] of Object.entries(servers)) {
@@ -185,7 +178,7 @@ for (const [name, path] of Object.entries(servers)) {
 	}
 }
 
-if (!sh('claude', ['--version'])) {
+if (!claude) {
 	console.error('Needs the Claude Code CLI (`claude`), signed in: each run is a headless `claude -p` session.');
 	process.exit(2);
 }
@@ -197,7 +190,7 @@ if (selectedTasks.length === 0) {
 	process.exit(2);
 }
 
-const busy = selectedTasks.map((t) => t.app).filter((app) => sh('pgrep', ['-x', app]));
+const busy = selectedTasks.filter((t) => t.inUse()).map((t) => t.app);
 if (busy.length > 0) {
 	console.error(`Not starting: ${busy.join(', ')} ${busy.length > 1 ? 'are' : 'is'} already running. The bench quits these apps between runs, so save and quit ${busy.length > 1 ? 'them' : 'it'} first.`);
 	process.exit(2);
