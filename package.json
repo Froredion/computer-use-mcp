@@ -1,9 +1,12 @@
 {
   "name": "computer-use-mcp",
   "version": "1.8.0",
-  "description": "💻 MCP server for Claude to control your computer",
+  "description": "💻 MCP server for Claude to control your computer: text-first perception, one-call scripts and memory, for macOS and Windows",
   "license": "MIT",
-  "author": "Adam Jones (domdomegg)",
+  "author": "Erickson Talaue (Froredion)",
+  "contributors": [
+    "Adam Jones (domdomegg)"
+  ],
   "repository": {
     "type": "git",
     "url": "https://github.com/Froredion/computer-use-mcp.git"

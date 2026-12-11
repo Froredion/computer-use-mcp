@@ -6,8 +6,8 @@
   "description": "💻 MCP server for Claude to control your computer. Implements computer use capabilities similar to Anthropic's official computer use guide.",
   "icon": "icon.png",
   "author": {
-    "name": "Adam Jones (domdomegg)",
-    "url": "https://github.com/domdomegg"
+    "name": "Erickson Talaue (Froredion)",
+    "url": "https://github.com/Froredion"
   },
   "repository": {
     "type": "git",
