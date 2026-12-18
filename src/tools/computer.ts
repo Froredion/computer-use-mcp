@@ -25,7 +25,7 @@ import {
 import {playOnMac} from '../utils/sequenceMac.js';
 import {playOnWindows, winNativeInput} from '../utils/sequenceWin.js';
 import {
-	clickText, find, findText, focusApp, pixel, settleScreen, uiTree, waitFor, type ClickButton,
+	clickText, find, findText, focusApp, getTree, pixel, settleScreen, uiTree, waitFor, type ClickButton,
 } from '../utils/perceptionActions.js';
 import {
 	runScript, scriptActions, validateScript, type ResolvedStep, type ScriptDeps, type ScriptResult,
@@ -39,6 +39,7 @@ import {
 	appScript, clipboardGet, clipboardSet, defaultLanguage, openTarget, type ScriptLanguage,
 } from '../utils/native.js';
 import {Learner} from '../utils/learning.js';
+import {TraceRecorder, type Observation} from '../utils/trace.js';
 import {overlay, overlaySettings} from '../utils/overlay.js';
 import {Presenter} from '../utils/presenter.js';
 import {
@@ -277,9 +278,11 @@ export function registerComputer(server: McpServer, memory = new MemoryStore(), 
 					assertPerceptionSupported();
 				}
 
-				const result = await runScript(validated, scriptDeps(space, show, {goal, pace}), {
+				const traced = trace.startScript();
+				const result = await runScript(validated, scriptDeps(space, show, {goal, pace, traced}), {
 					onFailScreenshot: a.on_fail_screenshot, paceMs: pace.paceMs, holdMs: pace.holdMs,
 				});
+				traceScriptEnd(traced, script as unknown[], result, saved?.name);
 				if (saved) {
 					memory.recordRun(saved.name, result.ok);
 				}
@@ -311,7 +314,7 @@ export function registerComputer(server: McpServer, memory = new MemoryStore(), 
 			}
 
 			show.caption(narrate(a), {ttl: 1.5 + (pace.paceMs / 1000)});
-			const result = await performAction(a, space, show);
+			const result = await trace.around(a, 'call', async () => performAction(a, space, show), (r) => r.structuredContent);
 			await sleep(pace.paceMs);
 			if ((a.action === 'find' || a.action === 'click_text') && result.structuredContent) {
 				learner.afterFind(result.structuredContent, a.app);
@@ -369,7 +372,9 @@ export async function runWorkflow(
 		assertPerceptionSupported();
 	}
 
-	const result = await runScript(validated, scriptDeps(space, show, {goal: saved.description, pace}), {paceMs: pace.paceMs, holdMs: pace.holdMs});
+	const traced = trace.startScript();
+	const result = await runScript(validated, scriptDeps(space, show, {goal: saved.description, pace, traced}), {paceMs: pace.paceMs, holdMs: pace.holdMs});
+	traceScriptEnd(traced, validated.steps, result, saved.name);
 	memory.recordRun(saved.name, result.ok);
 	return {...result, workflow: saved.name};
 }
@@ -923,6 +928,55 @@ async function performAction(args: ActionArgs, space: ScreenSpace, show: Present
 	}
 }
 
+/**
+ * Trace recording for training a local action policy (docs/action-policy-plan.md). Off unless
+ * COMPUTER_USE_MCP_TRACE_DIR names an existing folder.
+ */
+const trace = new TraceRecorder(process.env.COMPUTER_USE_MCP_TRACE_DIR?.trim() || undefined, observeScreen);
+
+/** What a policy would see before acting: the screen (JPEG, at most 1280 wide) and the accessibility tree. */
+async function observeScreen(): Promise<Observation> {
+	const t0 = performance.now();
+	const space = await getSpace();
+	const perception = process.platform === 'darwin' || process.platform === 'win32';
+	const [image, tree] = await Promise.all([
+		grabScreen(),
+		perception ? getTree({}).catch((error: unknown) => ({error: error instanceof Error ? error.message : String(error)})) : Promise.resolve(undefined),
+	]);
+	const captureMs = Math.round(performance.now() - t0);
+	const jpeg = await sharp(image.data, {raw: {width: image.width, height: image.height, channels: 4}})
+		.resize({width: 1280, withoutEnlargement: true})
+		.removeAlpha()
+		.jpeg({quality: 70})
+		.toBuffer({resolveWithObject: true});
+	return {
+		jpeg: jpeg.data,
+		tree,
+		geometry: {
+			platform: process.platform,
+			// Steps' coordinates are screenshot pixels: logical = screenshot * scale. Tree boxes are logical.
+			scale: space.scale,
+			logical: {width: space.width, height: space.height},
+			capture: {width: image.width, height: image.height},
+			jpeg: {width: jpeg.info.width, height: jpeg.info.height},
+			capture_ms: captureMs,
+		},
+	};
+}
+
+function traceScriptEnd(id: number, steps: unknown[], result: ScriptResult, workflow: string | undefined): void {
+	const last = (steps.at(-1) ?? {}) as {action?: string};
+	trace.scriptEnded(id, {
+		ok: result.ok,
+		workflow,
+		steps: steps.length,
+		failed_at: result.failed_at,
+		error: result.error,
+		ends_with_check: last.action === 'wait_for' || last.action === 'assert',
+		elapsed_ms: result.elapsed_ms,
+	});
+}
+
 /** A small JPEG of the screen, for a failed run_script that asked for one. */
 async function smallScreenshot(): Promise<{data: string; mimeType: string}> {
 	const image = await grabScreen();
@@ -992,7 +1046,7 @@ async function runSequenceShown(
 }
 
 /** The real actions behind run_script. `goal` and `pace` are for the overlay's narration. */
-function scriptDeps(space: ScreenSpace, show: Presenter, {goal, pace}: {goal: string | undefined; pace: PaceSettings}): ScriptDeps {
+function scriptDeps(space: ScreenSpace, show: Presenter, {goal, pace, traced}: {goal: string | undefined; pace: PaceSettings; traced?: number}): ScriptDeps {
 	let steps = 0;
 	return {
 		async act(step: ResolvedStep) {
@@ -1011,7 +1065,9 @@ function scriptDeps(space: ScreenSpace, show: Presenter, {goal, pace}: {goal: st
 				throw new Error('assert is run by the script runner');
 			}
 
-			const result = await performAction(step as ActionArgs, space, show);
+			const result = traced === undefined
+				? await performAction(step as ActionArgs, space, show)
+				: await trace.around(step as Record<string, unknown>, {script: traced}, async () => performAction(step as ActionArgs, space, show), (r) => r.structuredContent);
 			if (step.action === 'ui_tree') {
 				const [first] = result.content;
 				return first?.type === 'text' ? first.text : undefined;

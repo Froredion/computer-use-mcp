@@ -19,7 +19,7 @@ import {appMemoryText, type MemoryStore} from './memory.js';
 export const minStepsToKeep = 3;
 
 /** Words that mark a field or step as taking a credential. */
-const secretWords = /password|passcode|passphrase|passwd|\bpin\b|secret|token|api[ _-]?key|\b2fa\b|\botp\b|one[- ]time|verification code|credit card|card number|\bcvv\b/i;
+export const secretWords = /password|passcode|passphrase|passwd|\bpin\b|secret|token|api[ _-]?key|\b2fa\b|\botp\b|one[- ]time|verification code|credit card|card number|\bcvv\b/i;
 
 /**
  * Typed text that looks like a credential: one "word" of 6-64 characters mixing at least three of

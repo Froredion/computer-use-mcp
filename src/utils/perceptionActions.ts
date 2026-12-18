@@ -11,7 +11,7 @@ import type {ScreenSpace} from './scaling.js';
  * (Accessibility tree, Vision OCR, small captures) and answers in screenshot coordinates.
  */
 
-type Tree = {
+export type Tree = {
 	walk: number;
 	app: string;
 	pid: number;
@@ -30,7 +30,7 @@ const screenRect = (space: ScreenSpace): Rect => ({
 /** Which app and window to read: the frontmost app's focused window unless named. */
 export type Target = {app?: string | undefined; window?: string | undefined};
 
-async function getTree(target: Target): Promise<Tree> {
+export async function getTree(target: Target): Promise<Tree> {
 	return helperCall<Tree>('tree', {
 		app: target.app, window: target.window, maxDepth: 60, maxNodes: 6000,
 	});
