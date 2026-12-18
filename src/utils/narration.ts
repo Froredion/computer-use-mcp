@@ -226,6 +226,8 @@ export function describeStep(step: NarratedStep, sequenceMs?: number): string {
 			return `Middle-clicking${at(step.coordinate)}`;
 		case 'double_click':
 			return `Double-clicking${at(step.coordinate)}`;
+		case 'triple_click':
+			return `Triple-clicking${at(step.coordinate)}`;
 		case 'left_click_drag':
 			return drag('D');
 		case 'right_click_drag':

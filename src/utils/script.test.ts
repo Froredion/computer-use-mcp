@@ -429,3 +429,10 @@ describe('runScript demo pace', () => {
 		expect(calls.length).toBe(3);
 	});
 });
+
+describe('triple_click', () => {
+	it('is a script step with a checked coordinate', () => {
+		expect(v([{action: 'triple_click', coordinate: [10, 10]}]).steps[0]).toMatchObject({action: 'triple_click'});
+		expect(() => v([{action: 'triple_click', coordinate: [99_999, 10]}])).toThrow();
+	});
+});

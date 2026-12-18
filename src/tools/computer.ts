@@ -113,8 +113,12 @@ const ActionEnum = z.enum([
 	'right_click',
 	'middle_click',
 	'double_click',
+	'triple_click',
 	'scroll',
 	'get_screenshot',
+	// Aliases of get_screenshot, for habits from other computer-use tools
+	'screenshot',
+	'zoom',
 	'get_cursor_position',
 	'run_sequence',
 	'ui_tree',
@@ -135,7 +139,7 @@ const perceptionActions = new Set(['ui_tree', 'find', 'click_text', 'wait_for', 
 
 const actionDescription = `The action:
 * key (text "ctrl+s", "Return"), type (text; \\n presses Return), hold_key (text, duration s, max 10), wait (duration s, max 10)
-* left_click, right_click, middle_click, double_click: at coordinate if given
+* left_click, right_click, middle_click, double_click, triple_click (selects a line or cell's text): at coordinate if given
 * mouse_move (coordinate), mouse_move_relative (offset [dx, dy]: turns a locked game camera; +dx right, +dy down), get_cursor_position
 * left_click_drag, right_click_drag (turns a 3D/game camera by the distance dragged), middle_click_drag: from start_coordinate (default: the cursor) to coordinate, eased
 * left_mouse_down / left_mouse_up (at coordinate if given), for custom drags and held clicks
@@ -232,6 +236,12 @@ export function registerComputer(server: McpServer, memory = new MemoryStore(), 
 			},
 		},
 		async (args) => {
+			// Names from other computer-use tools that the model reaches for: take them rather than spend a round trip on an error
+			const alias = (args as {action: string}).action;
+			if (alias === 'screenshot' || alias === 'zoom') {
+				(args as {action: string}).action = 'get_screenshot';
+			}
+
 			const a = args as ActionArgs & {
 				script?: unknown; workflow?: string; params?: Record<string, string>; on_fail_screenshot?: boolean; show?: boolean; real_mouse_glide?: boolean; goal?: string; note?: string; pace_ms?: number; hold_ms?: number;
 			};
@@ -671,6 +681,11 @@ async function performAction(args: ActionArgs, space: ScreenSpace, show: Present
 			return jsonResult({ok: true});
 		}
 
+		case 'triple_click':
+			// One real multi-click (click state 1, 2, 3), so apps see a triple click, not three singles
+			await playShown(compileSequence({tracks: [[{action: 'click', ...(coordinate ? {coordinate} : {}), count: 3}]]}, space), show);
+			return jsonResult({ok: true});
+
 		case 'double_click': {
 			if (scaledCoordinate) {
 				await show.moveTo(asPoint(scaledCoordinate));
@@ -734,6 +749,8 @@ async function performAction(args: ActionArgs, space: ScreenSpace, show: Present
 		case 'run_script':
 			throw new Error('run_script is handled by the tool, not as a single action');
 
+		case 'screenshot':
+		case 'zoom':
 		case 'get_screenshot': {
 			// Get cursor position in logical coordinates
 			const cursorPos = await mouse.getPosition();

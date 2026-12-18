@@ -35,6 +35,7 @@ export const scriptActions = [
 	'right_click',
 	'middle_click',
 	'double_click',
+	'triple_click',
 	'left_click_drag',
 	'right_click_drag',
 	'middle_click_drag',

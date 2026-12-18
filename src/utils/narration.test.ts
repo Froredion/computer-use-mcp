@@ -138,3 +138,9 @@ describe('paceSettings', () => {
 		expect(paceSettings({}, {COMPUTER_USE_MCP_PACE_MS: '99999', COMPUTER_USE_MCP_HOLD_MS: '99999'})).toEqual({paceMs: 5000, holdMs: 10_000});
 	});
 });
+
+describe('triple_click narration', () => {
+	it('says what it does', () => {
+		expect(narrate({action: 'triple_click', coordinate: [10, 20]})).toMatch(/^Triple-clicking/);
+	});
+});
