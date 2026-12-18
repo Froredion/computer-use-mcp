@@ -122,3 +122,7 @@ computer-use-mcp.dxt
 # Real-screen benchmark baseline (npm run bench:setup)
 .bench-baseline/
 .fps-baseline/
+
+# Python
+__pycache__/
+*.pyc

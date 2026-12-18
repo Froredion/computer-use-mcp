@@ -939,9 +939,11 @@ async function observeScreen(): Promise<Observation> {
 	const t0 = performance.now();
 	const space = await getSpace();
 	const perception = process.platform === 'darwin' || process.platform === 'win32';
-	const [image, tree] = await Promise.all([
+	const [image, tree, cursor] = await Promise.all([
 		grabScreen(),
 		perception ? getTree({}).catch((error: unknown) => ({error: error instanceof Error ? error.message : String(error)})) : Promise.resolve(undefined),
+		// Where a click with no coordinate lands
+		mouse.getPosition().then((p) => ({x: p.x, y: p.y}), () => undefined),
 	]);
 	const captureMs = Math.round(performance.now() - t0);
 	const jpeg = await sharp(image.data, {raw: {width: image.width, height: image.height, channels: 4}})
@@ -959,6 +961,8 @@ async function observeScreen(): Promise<Observation> {
 			logical: {width: space.width, height: space.height},
 			capture: {width: image.width, height: image.height},
 			jpeg: {width: jpeg.info.width, height: jpeg.info.height},
+			// Logical pixels, like the tree
+			cursor,
 			capture_ms: captureMs,
 		},
 	};

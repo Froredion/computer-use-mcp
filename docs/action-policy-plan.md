@@ -79,3 +79,10 @@ fall over time. Share learned policies through fleet memory once that is safe.
 ## Status
 
 - 2026-12-18: plan agreed. Phase 1 recorder built (`src/utils/trace.ts`, `COMPUTER_USE_MCP_TRACE_DIR`): tests pass, checked on this Mac's real screen (about 80 ms per acting step, 90 KB JPEG + 1–100 KB tree per step). Still to do for phase 1: check it on Windows, and record some real sessions.
+- 2026-12-18: phase 2 builder built (`policy/build_dataset.py`, tests in `policy/tests`); observations now
+  record the cursor, so clicks with no coordinate can be placed. It waits on real recorded sessions.
+  Hindsight subgoal labelling isn't built yet.
+- 2026-12-18: phase 3 spike done (`policy/README.md`): the released GUI-JEPA runs on this Mac's GPU at about
+  85 ms per step in bf16 (3.2 GB, 8 s to load), 525 ms on CPU. Its Android action set (back, home,
+  open_app) must be replaced with desktop actions. Still to do: the text-match baseline (needs data),
+  timing on Windows, and choosing sidecar vs ONNX.

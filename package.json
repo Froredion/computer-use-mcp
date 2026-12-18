@@ -25,6 +25,7 @@
     "test": "vitest run",
     "test:watch": "vitest --watch",
     "test:e2e": "vitest run --config vitest.e2e.config.ts",
+    "test:policy": "python3 -m unittest discover -s policy/tests",
     "eval:memory": "node eval/memory/run.mjs",
     "bench:setup": "node bench/real/setup-baseline.mjs",
     "bench:real": "node bench/real/run.mjs",
