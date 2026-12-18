@@ -103,3 +103,8 @@ fall over time. Share learned policies through fleet memory once that is safe.
   Safari: one call fills and saves a 13-field vendor in about 10 s, every field verified (3/3 from a cold start). Its
   steps are recorded with the subgoal as the label and per-subgoal read-back verification, so they need no hindsight
   labelling: 4 short sessions gave 132 strong examples.
+- 2026-12-19: A2-vendors, Sonnet 5.5, 3 cold runs each. Without a hint Claude never used run_subgoal (70 s, Claude 42 s,
+  41 calls, $0.27). With one sentence in the server instructions it used it for every vendor (59 s, Claude 29 s,
+  36 calls, $0.21; the two clean runs 49–54 s, 27 calls, $0.16). One run handed back correctly when Safari's
+  "Hide My Email" sheet covered the form. What's left: Claude still screenshots after a verified run_subgoal,
+  and text entry costs ~0.7 s a field.
