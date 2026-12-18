@@ -19,9 +19,14 @@ Claude (plan, decompose) ── subgoal ──▶ 0. replay a saved script   (no
 escalation solved by Claude ─▶ dataset ─▶ retrain on this machine ─▶ ship only if the held-out set and bench/real improve
 ```
 
-The design borrows from GUI-JEPA (arXiv 2610.36877): a frozen vision encoder, candidates taken from the
-accessibility tree, a small scorer that picks one, no token decoding. Their weights are Android-only and
-can't be reused as they are; the method and code (MIT) can.
+The policy's shape is fixed, the model isn't: candidates come from ui_tree (and OCR where the tree is
+thin), a small scorer picks one or says "done" or "escalate", and nothing decodes tokens. Which scorer
+is decided by measurement on our own data, starting from the cheapest:
+1. text only: a small cross-encoder over (subgoal, candidate text), which runs in milliseconds on CPU
+   and on Windows;
+2. text plus a small image crop of each candidate, if the held-out set shows text alone isn't enough;
+3. a full-screen vision encoder (GUI-JEPA-style, arXiv 2610.36877) only if apps with poor trees need it.
+GUI-JEPA is a reference point, not a dependency.
 
 ## Rules that hold throughout
 
@@ -61,8 +66,8 @@ Done when: a few hundred verified examples exist and the held-out split is froze
 Done when: we know the baseline's accuracy and the per-step latency on both machines.
 
 ### 4. Train the first policy
-GUI-JEPA-style: frozen encoder features + text matcher + candidate scorer, plus "done" and "escalate"
-outputs. Trained on this Mac. Done when it beats the phase-3 baseline on the held-out set.
+The cheapest scorer from the list above that beats the phase-3 baseline on the held-out set, plus "done"
+and "escalate" outputs. Trained on this Mac.
 
 ### 5. Put it in the loop
 A new action (working name `run_subgoal`): Claude passes a subgoal and a check that proves it's done (a
@@ -86,3 +91,4 @@ fall over time. Share learned policies through fleet memory once that is safe.
   85 ms per step in bf16 (3.2 GB, 8 s to load), 525 ms on CPU. Its Android action set (back, home,
   open_app) must be replaced with desktop actions. Still to do: the text-match baseline (needs data),
   timing on Windows, and choosing sidecar vs ONNX.
+- 2026-12-18: GUI-JEPA is no longer the planned model, only a reference; start with a text-only scorer.
