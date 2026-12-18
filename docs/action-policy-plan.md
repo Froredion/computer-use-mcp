@@ -92,3 +92,7 @@ fall over time. Share learned policies through fleet memory once that is safe.
   open_app) must be replaced with desktop actions. Still to do: the text-match baseline (needs data),
   timing on Windows, and choosing sidecar vs ONNX.
 - 2026-12-18: GUI-JEPA is no longer the planned model, only a reference; start with a text-only scorer.
+- 2026-12-18: hindsight labeller (`policy/label_subgoals.py`, text only, `claude-opus-5-5`), the evaluation with
+  escalation thresholds (`policy/evaluate.py`) and the text scorer's training (`policy/train_text_scorer.py`)
+  built and checked end to end on synthetic data. The text scorer takes 6–17 ms per step on CPU. Everything
+  now waits on recorded sessions; the labeller also needs API credentials (Infisical was unreachable).
