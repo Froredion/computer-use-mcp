@@ -233,6 +233,50 @@ const sleep = async (t: number) => new Promise<void>((resolve) => {
 
 type Thumb = {w: number; h: number; gray: string};
 
+/**
+ * Wait until the screen stops changing: the newest frame equals every frame of the last `quietMs`
+ * (no more than a caret's blink apart), or `maxMs` passed. `grab` returns a grey thumbnail. Lets a
+ * screenshot taken right after an action show where the app ended up, so no fixed wait is needed.
+ */
+export async function settleLoop(
+	grab: () => Promise<Uint8Array>,
+	{quietMs = 300, maxMs = 2000, intervalMs = 100}: {quietMs?: number; maxMs?: number; intervalMs?: number} = {},
+	now: () => number = () => performance.now(),
+	pause: (t: number) => Promise<void> = sleep,
+): Promise<{settled: boolean; ms: number; frames: number}> {
+	const t0 = now();
+	let last = await grab();
+	let stillSince = now();
+	let frames = 1;
+	while (now() - stillSince < quietMs) {
+		if (now() - t0 >= maxMs) {
+			return {settled: false, ms: Math.round(now() - t0), frames};
+		}
+
+		// eslint-disable-next-line no-await-in-loop
+		await pause(intervalMs);
+		// eslint-disable-next-line no-await-in-loop
+		const cur = await grab();
+		frames += 1;
+		if (changedPixels(last, cur) > changeMinPixels) {
+			stillSince = now();
+		}
+
+		last = cur;
+	}
+
+	return {settled: true, ms: Math.round(now() - t0), frames};
+}
+
+/** settleLoop on the whole screen, through the perception helper's thumbnails. */
+export async function settleScreen(space: ScreenSpace, opts?: {quietMs?: number; maxMs?: number}) {
+	const rect = screenRect(space);
+	return settleLoop(async () => {
+		const t = await helperCall<Thumb>('thumb', {...rect, maxw: thumbWidth(rect.w)});
+		return Buffer.from(t.gray, 'base64');
+	}, opts);
+}
+
 /** Poll locally until text appears (or is gone), or the region's pixels change. Throws on timeout. */
 export async function waitFor(
 	opts: Target & {

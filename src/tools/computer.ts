@@ -23,7 +23,7 @@ import {
 import {playOnMac} from '../utils/sequenceMac.js';
 import {playOnWindows, winNativeInput} from '../utils/sequenceWin.js';
 import {
-	clickText, find, findText, focusApp, pixel, uiTree, waitFor, type ClickButton,
+	clickText, find, findText, focusApp, pixel, settleScreen, uiTree, waitFor, type ClickButton,
 } from '../utils/perceptionActions.js';
 import {
 	runScript, scriptActions, validateScript, type ResolvedStep, type ScriptDeps, type ScriptResult,
@@ -138,13 +138,13 @@ const ActionEnum = z.enum([
 const perceptionActions = new Set(['ui_tree', 'find', 'click_text', 'wait_for', 'pixel', 'focus_app']);
 
 const actionDescription = `The action:
-* key (text "ctrl+s", "Return"), type (text; \\n presses Return), hold_key (text, duration s, max 10), wait (duration s, max 10)
+* key (text "ctrl+s", "Return"), type (text; \\n presses Return), hold_key (text, duration s, max 10), wait (duration s, max 10; rarely needed: get_screenshot and wait_for already wait)
 * left_click, right_click, middle_click, double_click, triple_click (selects a line or cell's text): at coordinate if given
 * mouse_move (coordinate), mouse_move_relative (offset [dx, dy]: turns a locked game camera; +dx right, +dy down), get_cursor_position
 * left_click_drag, right_click_drag (turns a 3D/game camera by the distance dragged), middle_click_drag: from start_coordinate (default: the cursor) to coordinate, eased
 * left_mouse_down / left_mouse_up (at coordinate if given), for custom drags and held clicks
 * scroll: coordinate and text "up"/"down"/"left"/"right", optionally ":N" pixels (default 300), e.g. "down:500"
-* get_screenshot
+* get_screenshot: first waits for the screen to stop changing (up to 2 s), so don't wait before it
 * ui_tree: text outline of the frontmost window (or app/window): role, label, value, state, centre and size. A few KB, no image
 * find: locate text (role, app, window optional) in the Accessibility tree, then by OCR; matches best first with source "ax"/"ocr", centre, box
 * click_text: find, then click the best match (button, index, offset [dx, dy] to click beside it). A covered button/link/checkbox is pressed through Accessibility instead. Errors listing candidates on a tie unless index is given
@@ -752,6 +752,13 @@ async function performAction(args: ActionArgs, space: ScreenSpace, show: Present
 		case 'screenshot':
 		case 'zoom':
 		case 'get_screenshot': {
+			// Let the screen finish changing first (a page loading, a menu or sheet animating), so a
+			// screenshot right after an action shows where it ended up and no fixed wait is needed
+			const settled = await (async () => {
+				assertPerceptionSupported();
+				return settleScreen(space);
+			})().catch(() => undefined);
+
 			// Get cursor position in logical coordinates
 			const cursorPos = await mouse.getPosition();
 
@@ -777,6 +784,7 @@ async function performAction(args: ActionArgs, space: ScreenSpace, show: Present
 							// These may differ from the actual display due to scaling for API limits
 							image_width: imageWidth,
 							image_height: imageHeight,
+							...(settled ? {settle_ms: settled.ms, ...(settled.settled ? {} : {still_changing: true})} : {}),
 						}),
 					},
 					{
