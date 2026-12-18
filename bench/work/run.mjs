@@ -84,7 +84,7 @@ async function runOne(task, condition, rep, memoryDir) {
 	}
 
 	await sleep(1500);
-	task.setup();
+	await task.setup();
 	await sleep(4000);
 	// Run folders (events, screenshots in results) go under --out, not the system temp folder on a small disk
 	const runDir = mkdtempSync(join(outDir, `${task.id}-${condition}-`));
@@ -185,6 +185,7 @@ async function runOne(task, condition, rep, memoryDir) {
 		quit(app);
 	}
 
+	await task.teardown?.();
 	return record;
 }
 

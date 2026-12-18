@@ -29,6 +29,11 @@ answer macOS's Automation prompts).
 | Id | Job | Apps | Checked |
 | --- | --- | --- | --- |
 | A1-ledger | Enter a 12-line bank statement into a ledger, categorise each line by rules, add a Total row, export CSV | Safari, Numbers | every row's date, description, category and amount, and the total (13 points) |
+| A2-vendors | Add 3 vendors in an admin web form (text fields, selects, radios, checkboxes), then edit an existing one | Safari | every field of each new vendor, each edited field, and that nothing else changed (43 points) |
 
-Next: Windows versions (Edge and Excel), a data-entry job (invoices into a web form), and a longer
-job that mixes apps.
+A2's admin is a small local server (`vendors.mjs`, port 47811) started by the task's setup and
+stopped after its check; it keeps the vendors in `~/cu-bench-work/vendors.json`, which the check
+reads. Unlike Numbers' table cells, every control on that form is labelled in the accessibility
+tree, so it's the task where the small action policy should take over most single steps.
+
+Next: Windows versions (Edge and Excel), and a longer job that mixes apps.
