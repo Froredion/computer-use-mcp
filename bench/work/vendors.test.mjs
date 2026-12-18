@@ -4,7 +4,7 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {describe, expect, it} from 'vitest';
 import {
-	adminUrl, categories, checkVendors, countries, currencies, edit, fields, initialVendors, methods, newVendors, startAdmin, terms, vendorsPrompt,
+	categories, checkVendors, countries, currencies, edit, fields, initialVendors, methods, newVendors, startAdmin, terms, vendorsPrompt,
 } from './vendors.mjs';
 
 const done = () => {
@@ -55,7 +55,7 @@ describe('vendors task', () => {
 
 	it('the admin saves a posted vendor and an edit, and rejects a form missing required fields', async () => {
 		const store = join(mkdtempSync(join(tmpdir(), 'vendors-')), 'vendors.json');
-		const admin = await startAdmin(store);
+		const admin = await startAdmin(store, 0);
 		try {
 			const post = (path, v) => {
 				const body = new URLSearchParams();
@@ -69,7 +69,7 @@ describe('vendors task', () => {
 					}
 				}
 
-				return fetch(new URL(path, adminUrl), {method: 'POST', body, redirect: 'manual'});
+				return fetch(new URL(path, admin.url), {method: 'POST', body, redirect: 'manual'});
 			};
 
 			expect((await post('/vendors', {legal_name: 'X'})).status).toBe(422);
@@ -79,7 +79,7 @@ describe('vendors task', () => {
 			}
 
 			expect((await post('/vendors/1', {...initialVendors()[0], ...edit.changes})).status).toBe(303);
-			const form = await (await fetch(new URL('/vendors/new', adminUrl))).text();
+			const form = await (await fetch(new URL('/vendors/new', admin.url))).text();
 			expect(form).toContain('<label class="f" for="tax_id">Tax ID</label>');
 			expect(checkVendors(JSON.parse(readFileSync(store, 'utf8'))).pass).toBe(true);
 		} finally {

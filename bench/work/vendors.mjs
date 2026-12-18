@@ -110,8 +110,8 @@ export function fromForm(params) {
 	return {v, errors};
 }
 
-/** Start the admin; vendors are written to `store` after every change. Resolves to {close}. */
-export function startAdmin(store) {
+/** Start the admin; vendors are written to `store` after every change. Resolves to {url, close}. */
+export function startAdmin(store, listenPort = port) {
 	const vendors = initialVendors();
 	const save = () => writeFileSync(store, JSON.stringify(vendors, null, 1));
 	save();
@@ -162,7 +162,8 @@ export function startAdmin(store) {
 	});
 	return new Promise((resolve, reject) => {
 		server.once('error', reject);
-		server.listen(port, '127.0.0.1', () => resolve({
+		server.listen(listenPort, '127.0.0.1', () => resolve({
+			url: `http://127.0.0.1:${server.address().port}/vendors`,
 			close: () => new Promise((r) => {
 				server.closeAllConnections();
 				server.close(r);
@@ -236,7 +237,7 @@ const describe = (v) => fields.map(([name, label]) => {
 		return `${label}: ${value ? 'yes' : 'no'}`;
 	}
 
-	return value ? `${label}: ${value}` : `${label}: (leave empty)`;
+	return value ? `${label}: "${value}"` : `${label}: (leave empty)`;
 }).join('; ');
 
 export function vendorsPrompt() {
