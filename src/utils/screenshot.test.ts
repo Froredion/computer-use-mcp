@@ -1,6 +1,8 @@
 import {describe, it, expect} from 'vitest';
 import sharp from 'sharp';
-import {drawCrosshair, encodeScreenshot} from './screenshot.js';
+import {
+	drawCrosshair, encodeScreenshot, grabWith, nutRetryMs,
+} from './screenshot.js';
 
 const red = (rgb: Buffer, w: number, x: number, y: number) => {
 	const i = ((y * w) + x) * 3;
@@ -47,5 +49,51 @@ describe('encodeScreenshot', () => {
 			expect(Math.abs(out[c]! - v)).toBeLessThanOrEqual(2);
 		});
 		expect((await sharp(png).metadata()).format).toBe('png');
+	});
+});
+
+describe('grabWith (nut-js backoff)', () => {
+	const image = (width: number) => ({data: Buffer.alloc(4), width, height: 1});
+	const counting = (result: () => Promise<ReturnType<typeof image>>) => {
+		const f = Object.assign(async () => {
+			f.calls += 1;
+			return result();
+		}, {calls: 0});
+		return f;
+	};
+
+	it('skips a failing nut-js until the retry time, then tries it again', async () => {
+		const nut = counting(async () => Promise.reject(new Error('Failed to capture screen')));
+		const fallback = counting(async () => image(2));
+		const state = {skipNutUntil: 0};
+		expect((await grabWith(nut, fallback, state, 1000)).width).toBe(2);
+		expect(state.skipNutUntil).toBe(1000 + nutRetryMs);
+		await grabWith(nut, fallback, state, 2000);
+		await grabWith(nut, fallback, state, 3000);
+		expect(nut.calls).toBe(1);
+		expect(fallback.calls).toBe(3);
+		await grabWith(nut, fallback, state, 1000 + nutRetryMs);
+		expect(nut.calls).toBe(2);
+	});
+
+	it('uses nut-js while it works, and goes back to it once it recovers', async () => {
+		let broken = true;
+		const nut = counting(async () => (broken ? Promise.reject(new Error('no')) : image(1)));
+		const fallback = counting(async () => image(2));
+		const state = {skipNutUntil: 0};
+		await grabWith(nut, fallback, state, 0);
+		broken = false;
+		expect((await grabWith(nut, fallback, state, nutRetryMs)).width).toBe(1);
+		expect(state.skipNutUntil).toBe(0);
+		expect((await grabWith(nut, fallback, state, nutRetryMs + 1)).width).toBe(1);
+	});
+
+	it('tries nut-js when the fallback fails during the skip, and reports both failures', async () => {
+		const nut = counting(async () => image(1));
+		const state = {skipNutUntil: 100};
+		expect((await grabWith(nut, async () => Promise.reject(new Error('fb')), state, 50)).width).toBe(1);
+		await expect(grabWith(async () => Promise.reject(new Error('nut down')), async () => Promise.reject(new Error('fb down')), {skipNutUntil: 0}, 0))
+			.rejects.toThrow(/nut-js: nut down.*fallback: fb down/);
+		await expect(grabWith(async () => Promise.reject(new Error('nut down')), undefined, {skipNutUntil: 0}, 0)).rejects.toThrow('Failed to take screenshot: nut down');
 	});
 });

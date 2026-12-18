@@ -134,28 +134,62 @@ async function grabWithNut(): Promise<RawImage> {
  * The image may be at physical resolution (Retina, Windows display scaling), so callers should
  * resize it into their own coordinate space rather than assume it matches the logical size.
  */
-export async function grabScreen(): Promise<RawImage> {
-	let nutError: unknown;
-	try {
-		return await grabWithNut();
-	} catch (error) {
-		nutError = error;
+/**
+ * How long to skip nut-js after it fails. A failing nut-js capture can take ~5 s to give up (seen on
+ * macOS with a 5K display), and it fails the same way every time until something changes, so
+ * retrying it before each screenshot cost 5 s per capture. The fallback (~0.25 s for screencapture)
+ * is used meanwhile, and nut-js is tried again after this long.
+ */
+export const nutRetryMs = 10 * 60_000;
+
+/** Capture with nut-js, or with the fallback while nut-js is known to fail. Exported for tests. */
+export async function grabWith(
+	nut: () => Promise<RawImage>,
+	fallback: (() => Promise<RawImage>) | undefined,
+	state: {skipNutUntil: number},
+	now = Date.now(),
+): Promise<RawImage> {
+	if (fallback && now < state.skipNutUntil) {
+		try {
+			return await fallback();
+		} catch {
+			// The fallback broke too: try nut-js after all, below
+		}
 	}
 
-	const fallback = fallbacks[process.platform];
+	let nutError: unknown;
+	try {
+		const image = await nut();
+		state.skipNutUntil = 0;
+		return image;
+	} catch (error) {
+		nutError = error;
+		state.skipNutUntil = now + nutRetryMs;
+	}
+
 	if (!fallback) {
 		throw new Error(`Failed to take screenshot: ${errorMessage(nutError)}`);
 	}
 
 	try {
-		return await captureWithFallback(fallback);
+		return await fallback();
 	} catch (fallbackError) {
 		throw new Error([
 			'Failed to take screenshot.',
 			`nut-js: ${errorMessage(nutError)}.`,
-			`${fallback.name} fallback: ${errorMessage(fallbackError)}.`,
-			fallback.hint,
-		].filter(Boolean).join(' '));
+			`fallback: ${errorMessage(fallbackError)}.`,
+		].join(' '));
+	}
+}
+
+const nutState = {skipNutUntil: 0};
+
+export async function grabScreen(): Promise<RawImage> {
+	const fallback = fallbacks[process.platform];
+	try {
+		return await grabWith(grabWithNut, fallback && (async () => captureWithFallback(fallback)), nutState);
+	} catch (error) {
+		throw new Error([errorMessage(error).replace(/fallback:/, `${fallback?.name ?? 'fallback'} fallback:`), fallback?.hint].filter(Boolean).join(' '));
 	}
 }
 
