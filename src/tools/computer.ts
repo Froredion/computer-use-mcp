@@ -40,6 +40,8 @@ import {
 } from '../utils/native.js';
 import {Learner} from '../utils/learning.js';
 import {TraceRecorder, type Observation} from '../utils/trace.js';
+import {runSubgoals, type Subgoal} from '../utils/subgoal.js';
+import {toScreenshotBox} from '../utils/perception.js';
 import {overlay, overlaySettings} from '../utils/overlay.js';
 import {Presenter} from '../utils/presenter.js';
 import {
@@ -140,6 +142,7 @@ const ActionEnum = z.enum([
 	'paste',
 	'app_script',
 	'run_script',
+	'run_subgoal',
 ]);
 
 const perceptionActions = new Set(['ui_tree', 'find', 'click_text', 'wait_for', 'pixel', 'focus_app']);
@@ -164,6 +167,7 @@ const actionDescription = `The action:
 * clipboard_get, clipboard_set (text)
 * app_script (text: the script; language: applescript, jxa or powershell, default for the platform): run it and return its output (unless the server turns it off)
 * run_script: a whole job in one call (see script). run_sequence: timed, simultaneous input (see sequence)
+* run_subgoal (subgoals: [{target, value?}], app optional): fill and press labelled controls by their labels, without coordinates or screenshots: a text field gets value typed, a dropdown or radio group gets the option named value, a checkbox gets true/false, a button or link (no value) is pressed. Each control is read back to check it. Stops at the first one it isn't sure of (no match, two matches, risky button like Delete/Send/Pay unless risky_ok, value didn't stick) and returns the candidates and the window's outline, so you can do that step yourself and carry on. text: wait for this text after the last subgoal
 ui_tree, find, click_text, wait_for, pixel and focus_app work on macOS and Windows.`;
 
 const sequenceDescription = `For run_sequence, when input must be timed or simultaneous (walk while turning a camera, hold keys for exact times, a combo held during a drag): {"tracks": [[step, ...], ...]}. Tracks start together at t=0; a track's steps run in order. Steps: key, key_down, key_up, hold_key (text, duration), type (text), click (button?, coordinate?, count?), mouse_down / mouse_up (button?, coordinate?), mouse_move (coordinate, duration?), mouse_move_relative (offset, duration?), drag (button?, start_coordinate?, coordinate, duration?), scroll (text "down:600", coordinate?, duration?), wait (duration). Seconds and screenshot pixels; max 60 s; held keys and buttons are released at the end.
@@ -216,6 +220,11 @@ export function registerComputer(server: McpServer, memory = new MemoryStore(), 
 				// Loose here to keep the tool definition short; the handler checks the full schemas
 				sequence: z.object({tracks: z.array(z.array(z.looseObject({action: z.enum(stepActions)})))}).optional().describe(sequenceDescription),
 				script: z.array(z.looseObject({action: z.enum(scriptActions)})).optional().describe(scriptDescription),
+				subgoals: z.array(z.object({
+					target: z.string().min(1).describe('The control\'s label as shown; for radio buttons, the group\'s label'),
+					value: z.union([z.string(), z.boolean()]).optional().describe('Text to type, the option to choose, or true/false for a checkbox; leave out to press'),
+					risky_ok: z.boolean().optional().describe('Allow pressing a button like Delete, Send or Pay'),
+				}).strict()).min(1).max(60).optional().describe('For run_subgoal: the controls to set or press, in order'),
 				workflow: z.string().optional().describe('For run_script: run a saved workflow (see the memory tool) instead of script'),
 				params: z.record(z.string(), z.string()).optional().describe('For run_script with workflow: values for its {{placeholders}}'),
 				on_fail_screenshot: z.boolean().optional().describe('For run_script: if it fails, also return a small screenshot'),
@@ -292,6 +301,10 @@ export function registerComputer(server: McpServer, memory = new MemoryStore(), 
 					scriptResultToTool({...result, ...(saved ? {workflow: saved.name} : {}), ...kept}),
 					learner.firstUse(saved?.app ?? learner.currentApp),
 				);
+			}
+
+			if (a.action === 'run_subgoal') {
+				return jsonResult(await runSubgoalTool(a as typeof a & {subgoals?: Subgoal[]}, space, show));
 			}
 
 			if (a.action === 'run_sequence' && a.sequence) {
@@ -876,6 +889,9 @@ async function performAction(args: ActionArgs, space: ScreenSpace, show: Present
 		case 'run_script':
 			throw new Error('run_script is handled by the tool, not as a single action');
 
+		case 'run_subgoal':
+			throw new Error('run_subgoal is handled by the tool, not as a single action');
+
 		case 'screenshot':
 		case 'zoom':
 		case 'get_screenshot': {
@@ -979,6 +995,76 @@ function traceScriptEnd(id: number, steps: unknown[], result: ScriptResult, work
 		ends_with_check: last.action === 'wait_for' || last.action === 'assert',
 		elapsed_ms: result.elapsed_ms,
 	});
+}
+
+/**
+ * run_subgoal: the small action policy's executor (src/utils/subgoal.ts). Its clicks and keys go
+ * through performAction like a script's steps, so they're recorded with the subgoal as the label.
+ */
+async function runSubgoalTool(
+	a: {subgoals?: Subgoal[]; app?: string | undefined; window?: string | undefined; text?: string | undefined; gone?: boolean | undefined; timeout?: number | undefined},
+	space: ScreenSpace,
+	show: Presenter,
+) {
+	assertPerceptionSupported();
+	if (!a.subgoals?.length) {
+		throw new Error('subgoals ([{target, value?}, ...]) required for run_subgoal');
+	}
+
+	const target = {app: a.app, window: a.window};
+	if (a.app) {
+		await focusApp(target, space, 5);
+	}
+
+	const centre = (n: {x?: number; y?: number; w?: number; h?: number}) => toScreenshotBox({
+		x: n.x ?? 0, y: n.y ?? 0, w: n.w ?? 0, h: n.h ?? 0,
+	}, space.scale).center;
+	const traced = trace.startScript();
+	const label = (sg: Subgoal) => (sg.value === undefined ? `press ${sg.target}` : `set ${sg.target} to ${typeof sg.value === 'string' ? JSON.stringify(sg.value) : String(sg.value)}`);
+	const step = async (s: Record<string, unknown>, sg: Subgoal) => {
+		await trace.around(s, {script: traced, subgoal: label(sg), k: a.subgoals!.indexOf(sg)}, async () => performAction(s as ActionArgs, space, show));
+	};
+
+	const result = await runSubgoals(a.subgoals, {
+		tree: async () => (await getTree(target)).nodes,
+		click: async (n, sg) => step({action: 'left_click', coordinate: centre(n)}, sg),
+		key: async (text, sg) => step({action: 'key', text}, sg),
+		type: async (text, sg) => step({action: 'type', text}, sg),
+		sleep,
+		now: () => performance.now(),
+		platform: process.platform,
+	});
+	let check: unknown;
+	let {ok} = result;
+	if (ok && a.text) {
+		try {
+			check = await waitFor({
+				...target, text: a.text, gone: a.gone, timeout: a.timeout ?? 10,
+			}, space);
+		} catch (error) {
+			ok = false;
+			check = {error: error instanceof Error ? error.message : String(error)};
+		}
+	}
+
+	trace.scriptEnded(traced, {
+		ok,
+		steps: a.subgoals.length,
+		failed_at: result.escalated ? String(result.escalated.index) : undefined,
+		error: result.escalated?.detail,
+		ends_with_check: Boolean(a.text),
+		elapsed_ms: result.elapsed_ms,
+		// Per finished subgoal: read back and confirmed (true), or a press that can't be read back (null)
+		subgoals_verified: result.done.map((d) => d.verified ?? null),
+	});
+	const escalated = result.escalated && {
+		...result.escalated,
+		candidates: result.escalated.candidates.map(({node, ...c}) => ({...c, center: centre(node)})),
+		ui_tree: await uiTree(target, space).catch(() => undefined),
+	};
+	return {
+		ok, done: result.done.length, of: a.subgoals.length, steps: result.done, ...(escalated ? {escalated} : {}), ...(check ? {check} : {}), elapsed_ms: result.elapsed_ms,
+	};
 }
 
 /** A small JPEG of the screen, for a failed run_script that asked for one. */

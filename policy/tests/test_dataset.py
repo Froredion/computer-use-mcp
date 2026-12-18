@@ -65,6 +65,19 @@ class VerificationTest(unittest.TestCase):
         v = {n: x[0] for n, x in verification(records).items()}
         self.assertEqual(v, {1: "strong", 2: "strong", 4: "weak", 6: "none", 8: "none"})
 
+    def test_run_subgoal_steps(self):
+        # Subgoals 0 and 1 finished (0 read back, 1 a press), 2 was handed back to Claude
+        src = lambda k: {"script": 1, "subgoal": f"s{k}", "k": k}  # noqa: E731
+        records = [
+            act(1, "left_click", source=src(0)), act(2, "type", source=src(0)),
+            act(3, "left_click", source=src(1)),
+            act(4, "left_click", source=src(2)),
+            {"n": 5, "kind": "script", "source": {"script": 1}, "ok": False,
+             "result": {"ends_with_check": False, "subgoals_verified": [True, None]}},
+        ]
+        v = {n: x[0] for n, x in verification(records).items()}
+        self.assertEqual(v, {1: "strong", 2: "strong", 3: "none", 4: "none"})
+
     def test_single_calls(self):
         records = [
             act(1, "left_click"), act(2, "type"), check(3, "wait_for"),   # 1, 2 weak

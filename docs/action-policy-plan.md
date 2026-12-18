@@ -96,3 +96,10 @@ fall over time. Share learned policies through fleet memory once that is safe.
   escalation thresholds (`policy/evaluate.py`) and the text scorer's training (`policy/train_text_scorer.py`)
   built and checked end to end on synthetic data. The text scorer takes 6–17 ms per step on CPU. Everything
   now waits on recorded sessions; the labeller also needs API credentials (Infisical was unreachable).
+- 2026-12-19: phase 5 started. `run_subgoal` (`src/utils/subgoal.ts`) takes `[{target, value?}]`, grounds each target among
+  the window's labelled controls with a swappable scorer (text matching for now), sets it by role (text field, dropdown,
+  radio group, checkbox, button), reads it back, and hands back to Claude on no match, a close second, a risky button
+  or a value that didn't stick, with the candidates and the window's outline. Live on the bench's vendor form in
+  Safari: one call fills and saves a 13-field vendor in about 10 s, every field verified (3/3 from a cold start). Its
+  steps are recorded with the subgoal as the label and per-subgoal read-back verification, so they need no hindsight
+  labelling: 4 short sessions gave 132 strong examples.

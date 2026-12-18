@@ -50,7 +50,8 @@ export type TraceRecord = {
 	t: string;
 	kind: 'act' | 'check' | 'script';
 	/** Where it came from: a single tool call, or a step inside run_script (script id). */
-	source: 'call' | {script: number};
+	/** subgoal: the run_subgoal step this action carried out, which labels it for training. */
+	source: 'call' | {script: number; subgoal?: string; k?: number};
 	step?: Record<string, unknown>;
 	ok?: boolean;
 	error?: string;
@@ -182,7 +183,7 @@ export class TraceRecorder {
 	}
 
 	/** After run_script: its outcome, which says whether the steps recorded under `script` worked. */
-	scriptEnded(script: number, outcome: {ok: boolean; workflow?: string | undefined; steps: number; failed_at?: string | undefined; error?: string | undefined; ends_with_check: boolean; elapsed_ms: number}): void {
+	scriptEnded(script: number, outcome: {ok: boolean; workflow?: string | undefined; steps: number; failed_at?: string | undefined; error?: string | undefined; ends_with_check: boolean; elapsed_ms: number; subgoals_verified?: (boolean | null)[]}): void {
 		if (!this.enabled) {
 			return;
 		}

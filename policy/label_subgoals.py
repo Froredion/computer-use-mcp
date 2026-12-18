@@ -31,7 +31,15 @@ def main():
     if os.path.exists(args.out):
         with open(args.out, encoding="utf-8") as f:
             done = {json.loads(line)["id"] for line in f if line.strip()}
-    todo = [ep for ep in episodes(examples) if not all(e["id"] in done for e in ep)]
+    # Steps run through run_subgoal already name their subgoal: copy them through unlabelled
+    named = [e for e in examples if e.get("subgoal") and e["id"] not in done]
+    if named and not args.dry_run:
+        with open(args.out, "a", encoding="utf-8") as out:
+            for e in named:
+                out.write(json.dumps(e) + "\n")
+        done |= {e["id"] for e in named}
+    todo = [ep for ep in episodes([e for e in examples if not e.get("subgoal")])
+            if not all(e["id"] in done for e in ep)]
     if args.limit:
         todo = todo[:args.limit]
     print(f"{len(todo)} episodes to label ({sum(len(ep) for ep in todo)} steps)", file=sys.stderr)

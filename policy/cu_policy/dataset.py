@@ -106,6 +106,16 @@ def verification(records):
         src = r.get("source")
         if isinstance(src, dict):
             s = scripts.get(src.get("script"))
+            done = (s or {}).get("result", {}).get("subgoals_verified")
+            k = src.get("k")
+            if s is not None and done is not None and isinstance(k, int):
+                # A run_subgoal step: each finished subgoal was read back, whatever came after it
+                if k < len(done) and done[k] is True:
+                    out[r["n"]] = ("strong", "run_subgoal read the control back")
+                    continue
+                if k >= len(done):
+                    out[r["n"]] = ("none", "run_subgoal handed this subgoal back")
+                    continue
             if s is None:
                 out[r["n"]] = ("none", "its script has no recorded outcome")
             elif not s.get("ok"):
@@ -164,7 +174,8 @@ def session_examples(trace_dir, session, test_apps=frozenset()):
             "verified": verified,
             "why": why,
             "script": r["source"]["script"] if isinstance(r.get("source"), dict) else None,
-            "subgoal": None,
+            # run_subgoal names the subgoal; other steps get one from the hindsight labeller
+            "subgoal": r["source"].get("subgoal") if isinstance(r.get("source"), dict) else None,
         })
     return examples
 
