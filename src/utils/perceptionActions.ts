@@ -240,7 +240,7 @@ type Thumb = {w: number; h: number; gray: string};
  */
 export async function settleLoop(
 	grab: () => Promise<Uint8Array>,
-	{quietMs = 300, maxMs = 2000, intervalMs = 100}: {quietMs?: number; maxMs?: number; intervalMs?: number} = {},
+	{quietMs = 200, maxMs = 2000, intervalMs = 50}: {quietMs?: number; maxMs?: number; intervalMs?: number} = {},
 	now: () => number = () => performance.now(),
 	pause: (t: number) => Promise<void> = sleep,
 ): Promise<{settled: boolean; ms: number; frames: number}> {
