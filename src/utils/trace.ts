@@ -25,6 +25,7 @@ export const actingActions = new Set([
 	'right_click',
 	'middle_click',
 	'double_click',
+	'triple_click',
 	'click_text',
 	'type',
 	'paste',

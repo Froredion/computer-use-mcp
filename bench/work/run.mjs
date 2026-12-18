@@ -86,7 +86,8 @@ async function runOne(task, condition, rep, memoryDir) {
 	await sleep(1500);
 	task.setup();
 	await sleep(4000);
-	const runDir = mkdtempSync(join(tmpdir(), `cu-work-${task.id}-${condition}-`));
+	// Run folders (events, screenshots in results) go under --out, not the system temp folder on a small disk
+	const runDir = mkdtempSync(join(outDir, `${task.id}-${condition}-`));
 	const work = join(runDir, 'work');
 	mkdirSync(work);
 	const env = {
