@@ -1112,7 +1112,7 @@ async function withChanges(result: CallToolResult, before: Snapshot | undefined,
 			text = nextText;
 		}
 
-		return text ? {...result, content: [...result.content, {type: 'text', text: `changes:\n${text}`}]} : result;
+		return text ? withText(result, 'changes', `changes:\n${text}`) : result;
 	} catch {
 		return result;
 	}
@@ -1328,11 +1328,24 @@ function scriptDeps(space: ScreenSpace, show: Presenter, {goal, pace, traced}: {
 	};
 }
 
-/** The JSON summary first, then any ui_tree text (kept out of the JSON so it reads as plain lines), then the screenshot. */
+/**
+ * Add a text block to a result. Clients that show structuredContent in place of the content
+ * blocks (Claude Code does) would drop it, so it goes under `key` there too.
+ */
+function withText(result: CallToolResult, key: string, text: string): CallToolResult {
+	return {
+		...result,
+		content: [...result.content, {type: 'text', text}],
+		...(result.structuredContent && {structuredContent: {...result.structuredContent, [key]: text}}),
+	};
+}
+
 /** Add what's saved for an app (see Learner.firstUse) to a result, as its own text block. */
 function withAppMemory(result: CallToolResult, text: string | undefined): CallToolResult {
-	return text ? {...result, content: [...result.content, {type: 'text', text}]} : result;
+	return text ? withText(result, 'saved_for_app', text) : result;
 }
+
+/** The JSON summary first, then any ui_tree text (kept out of the JSON so it reads as plain lines), then the screenshot. */
 
 function scriptResultToTool(r: ScriptResult & {workflow?: string; kept_as?: string}): CallToolResult {
 	const {
