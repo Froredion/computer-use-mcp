@@ -41,7 +41,7 @@ import {
 import {Learner} from '../utils/learning.js';
 import {TraceRecorder, type Observation} from '../utils/trace.js';
 import {runSubgoals, type Subgoal} from '../utils/subgoal.js';
-import {describeChanges, type Snapshot} from '../utils/axDiff.js';
+import {changesOn, describeChanges, type Snapshot} from '../utils/axDiff.js';
 import {toScreenshotBox} from '../utils/perception.js';
 import {overlay, overlaySettings} from '../utils/overlay.js';
 import {Presenter} from '../utils/presenter.js';
@@ -189,8 +189,7 @@ Example: [{"action": "key", "text": "cmd+l"}, {"action": "type", "text": "info.c
 
 const toolDescription = `Control this computer's mouse, keyboard and screen. Coordinates are screenshot pixels (the size get_screenshot returns).
 * Find and check things as text: ui_tree, find, click_text, wait_for and pixel answer in milliseconds without an image. Take a screenshot to see layout or images, or when they find nothing.
-* Actions that change the screen return changes: what appeared, went away or changed value in the window, so you often don't need to look again.
-* Do a whole job in one run_script; each call costs you seconds of round trip, a script's steps take milliseconds.
+${changesOn() ? '* Actions that change the screen return changes: what appeared, went away or changed value in the window, so you often don\'t need to look again.\n' : ''}* Do a whole job in one run_script; each call costs you seconds of round trip, a script's steps take milliseconds.
 * Prefer keyboard shortcuts to clicking. focus_app before typing into an app that may not be in front.
 * On macOS a click on a window that isn't in front may only bring it forward: if a click seems to do nothing, check and click again.
 * Screenshots mark the cursor with a red crosshair; if a click missed, correct by the whole distance to the target, not in small steps.
@@ -1053,7 +1052,7 @@ const slowTreeMs = 600;
 
 /** The frontmost window's tree, for comparing after an action; undefined where it can't be read quickly. */
 async function snapshot(): Promise<Snapshot | undefined> {
-	if (process.env.COMPUTER_USE_MCP_CHANGES === '0') {
+	if (!changesOn()) {
 		return undefined;
 	}
 

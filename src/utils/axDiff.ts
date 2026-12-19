@@ -94,3 +94,11 @@ export function describeChanges(before: Snapshot, after: Snapshot, opts: {screen
 	const kept = [...head, ...changed.slice(0, 8), ...focus, ...added.slice(0, Math.max(5, maxLines - head.length - 10)).map((l) => `+ ${l}`)];
 	return [...kept, `… ${added.length} added, ${removed.length} removed in all; ui_tree shows the whole window`].join('\n');
 }
+
+/**
+ * Change reports are off unless COMPUTER_USE_MCP_CHANGES=1: in runs 8-9 of bench/work they cost
+ * about 0.5 s per action (two tree reads) and saved no time or calls on either task.
+ */
+export function changesOn(): boolean {
+	return process.env.COMPUTER_USE_MCP_CHANGES === '1';
+}

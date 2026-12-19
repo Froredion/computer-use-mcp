@@ -57,3 +57,24 @@ Next: Windows versions (Edge and Excel), and a longer job that mixes apps.
 | A1-ledger | cold | 64 s (58–71) | 42 s | 22 s | 43 | $0.25 |
 | A2-vendors | plain | 71 s (67–75) | 30 s | 40 s | 46 | $0.45 |
 | A2-vendors | cold | 55 s (51–62) | 24 s | 31 s | 31 | $0.17 |
+
+### Change reports (`COMPUTER_USE_MCP_CHANGES=1`)
+
+Clicks, keys and typing can return what changed in the window's outline (src/utils/axDiff.ts, the idea
+from Hybrid Computer Use, arXiv 2610.41432). Cold, 3 runs each, all passed:
+
+| Task | Run | Reports | Time (mean, range) | Calls | Screenshots | Cost |
+| --- | --- | --- | --- | --- | --- | --- |
+| A1-ledger | 7 | none | 64 s (58–71) | 43 | 7.3 | $0.25 |
+| A1-ledger | 8 | made, not seen | 119 s (63–184) | 64 | 6.0 | $0.34 |
+| A1-ledger | 9 | seen | 109 s (69–158) | 62 | 3.7 | $0.35 |
+| A2-vendors | 7 | none | 55 s (51–62) | 31 | 2.3 | $0.17 |
+| A2-vendors | 8 | made, not seen | 58 s (55–64) | 20 | 2.7 | $0.13 |
+| A2-vendors | 9 | seen | 54 s (53–55) | 21 | 6.0 | $0.15 |
+
+Run 8 added the reports as an extra content block, which Claude Code drops because it shows a
+result's structuredContent instead, so only their cost was measured; run 9 has them in both.
+Making one costs two tree reads, about 0.3–0.5 s per action (Numbers: a click went from 110 ms
+to about 540 ms). Seeing them changed nothing measurable: A2 is the same as run 8, and A1's spread
+comes from Claude struggling with Numbers' date cells, which the reports don't help with (its table
+cells aren't in the accessibility tree). So they are off unless `COMPUTER_USE_MCP_CHANGES=1`.
