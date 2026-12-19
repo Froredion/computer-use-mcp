@@ -5,7 +5,8 @@
 // and writing calls) and the tools (actions on screen). See bench/work/README.md.
 //
 //   npm run build && node bench/work/run.mjs [--reps 3] [--only A1] [--model claude-sonnet-5-5]
-//       [--conditions cold,warm] [--trace-dir DIR]
+//       [--conditions plain,cold,warm] [--trace-dir DIR]
+//   plain: only the basic computer-use actions (a baseline); cold: every feature, empty memory; warm: what cold left
 //
 // It drives this computer's screen and quits the task's apps between runs, so it refuses to start
 // while one of them is already open.
@@ -95,6 +96,8 @@ async function runOne(task, condition, rep, memoryDir) {
 		// GUI only: no AppleScript/PowerShell shortcuts into the apps
 		COMPUTER_USE_MCP_ALLOW_APP_SCRIPTS: '0',
 		...(traceDir ? {COMPUTER_USE_MCP_TRACE_DIR: traceDir} : {}),
+		// plain: the baseline, basic actions only (screenshot, mouse, keyboard), each returning a screenshot
+		...(condition === 'plain' ? {COMPUTER_USE_MCP_PLAIN: '1'} : {}),
 	};
 	const mcpConfig = join(runDir, 'mcp.json');
 	writeFileSync(mcpConfig, JSON.stringify({mcpServers: {cu: {command: process.execPath, args: [server], env}}}));
@@ -112,7 +115,7 @@ async function runOne(task, condition, rep, memoryDir) {
 		'',
 		'--allowedTools',
 		'mcp__cu__computer',
-		'mcp__cu__memory',
+		...(condition === 'plain' ? [] : ['mcp__cu__memory']),
 		'--setting-sources',
 		'project',
 		'--no-session-persistence',

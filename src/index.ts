@@ -1,6 +1,7 @@
 // Library exports for programmatic usage
 import {McpServer} from '@modelcontextprotocol/sdk/server/mcp.js';
 import {registerAll} from './tools/index.js';
+import {plainMode} from './tools/computer.js';
 import {buildInstructions, MemoryStore, memoryDir} from './utils/memory.js';
 import {loadFleet} from './utils/fleet.js';
 import {Learner} from './utils/learning.js';
@@ -14,10 +15,8 @@ export function createServer(learnerFor: (memory: MemoryStore) => Learner = (mem
 			name: 'computer-use-mcp',
 			version: '1.0.0',
 		},
-		{
-			// Read once per session, so what was learned in earlier sessions is in the model's system prompt
-			instructions: buildInstructions(memory),
-		},
+		// Read once per session, so what was learned in earlier sessions is in the model's system prompt
+		plainMode() ? {} : {instructions: buildInstructions(memory)},
 	);
 
 	registerAll(server, memory, learner);

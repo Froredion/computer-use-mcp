@@ -199,6 +199,47 @@ const coordinateSchema = z
 	.length(2)
 	.describe('(x, y): The x (pixels from the left edge) and y (pixels from the top edge) coordinates');
 
+/** COMPUTER_USE_MCP_PLAIN=1: only the basic actions, like the reference computer-use tool. A baseline for benchmarks. */
+export const plainMode = () => process.env.COMPUTER_USE_MCP_PLAIN === '1';
+
+export const plainActions = ['key', 'type', 'mouse_move', 'left_click', 'right_click', 'middle_click', 'double_click', 'triple_click', 'left_click_drag', 'left_mouse_down', 'left_mouse_up', 'scroll', 'hold_key', 'wait', 'get_screenshot', 'get_cursor_position'] as const;
+
+/**
+ * The baseline tool: screenshot, mouse and keyboard only, and like the reference implementation every
+ * action returns a screenshot of what it did (taken once the screen settles). No text perception,
+ * scripts, memory or subgoals.
+ */
+export function registerPlainComputer(server: McpServer): void {
+	server.registerTool(
+		'computer',
+		{
+			title: 'Computer Control',
+			description: 'Use a mouse and keyboard to interact with this computer, and take screenshots. Coordinates are screenshot pixels. Every action returns a screenshot of the result.',
+			inputSchema: z.object({
+				action: z.enum([...plainActions, 'screenshot', 'zoom']).describe('key (text "ctrl+s", "Return"), type (text), mouse_move, left_click, right_click, middle_click, double_click, triple_click (at coordinate if given), left_click_drag (start_coordinate to coordinate), left_mouse_down, left_mouse_up, scroll (coordinate and text "up"/"down"/"left"/"right", optionally ":N" pixels), hold_key (text, duration), wait (duration), get_screenshot, get_cursor_position'),
+				coordinate: coordinateSchema.optional(),
+				start_coordinate: coordinateSchema.optional(),
+				text: z.string().optional(),
+				duration: z.number().positive().max(10).optional(),
+			}).strict(),
+			annotations: {readOnlyHint: false},
+		},
+		async (args) => {
+			const a = {...args, action: args.action === 'screenshot' || args.action === 'zoom' ? 'get_screenshot' : args.action} as ActionArgs;
+			const space = await getSpace();
+			const show = new Presenter(overlaySettings({}));
+			await show.ready();
+			if (a.action === 'get_screenshot' || a.action === 'get_cursor_position') {
+				return performAction(a, space, show);
+			}
+
+			const result = await performAction(a, space, show);
+			const shot = await performAction({action: 'get_screenshot'} as ActionArgs, space, show);
+			return {content: [...result.content, ...shot.content]};
+		},
+	);
+}
+
 export function registerComputer(server: McpServer, memory = new MemoryStore(), learner = new Learner()): void {
 	// With the overlay on by default, start its helper now, so the first call's events aren't lost to its start-up
 	if (overlaySettings({}).show) {
