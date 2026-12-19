@@ -41,6 +41,7 @@ import {
 import {Learner} from '../utils/learning.js';
 import {TraceRecorder, type Observation} from '../utils/trace.js';
 import {runSubgoals, type Subgoal} from '../utils/subgoal.js';
+import {describeChanges, type Snapshot} from '../utils/axDiff.js';
 import {toScreenshotBox} from '../utils/perception.js';
 import {overlay, overlaySettings} from '../utils/overlay.js';
 import {Presenter} from '../utils/presenter.js';
@@ -188,6 +189,7 @@ Example: [{"action": "key", "text": "cmd+l"}, {"action": "type", "text": "info.c
 
 const toolDescription = `Control this computer's mouse, keyboard and screen. Coordinates are screenshot pixels (the size get_screenshot returns).
 * Find and check things as text: ui_tree, find, click_text, wait_for and pixel answer in milliseconds without an image. Take a screenshot to see layout or images, or when they find nothing.
+* Actions that change the screen return changes: what appeared, went away or changed value in the window, so you often don't need to look again.
 * Do a whole job in one run_script; each call costs you seconds of round trip, a script's steps take milliseconds.
 * Prefer keyboard shortcuts to clicking. focus_app before typing into an app that may not be in front.
 * On macOS a click on a window that isn't in front may only bring it forward: if a click seems to do nothing, check and click again.
@@ -329,6 +331,7 @@ export function registerComputer(server: McpServer, memory = new MemoryStore(), 
 				}
 
 				const traced = trace.startScript();
+				const watched = await snapshot();
 				const result = await runScript(validated, scriptDeps(space, show, {goal, pace, traced}), {
 					onFailScreenshot: a.on_fail_screenshot, paceMs: pace.paceMs, holdMs: pace.holdMs,
 				});
@@ -338,14 +341,16 @@ export function registerComputer(server: McpServer, memory = new MemoryStore(), 
 				}
 
 				const kept = learner.afterScript(script as unknown[], result, {workflow: saved?.name});
-				return withAppMemory(
+				// A failed script already returns the window's outline
+				return withChanges(withAppMemory(
 					scriptResultToTool({...result, ...(saved ? {workflow: saved.name} : {}), ...kept}),
 					learner.firstUse(saved?.app ?? learner.currentApp),
-				);
+				), result.ok ? watched : undefined, space);
 			}
 
 			if (a.action === 'run_subgoal') {
-				return jsonResult(await runSubgoalTool(a as typeof a & {subgoals?: Subgoal[]}, space, show));
+				const watched = await snapshot();
+				return withChanges(jsonResult(await runSubgoalTool(a as typeof a & {subgoals?: Subgoal[]}, space, show)), watched, space);
 			}
 
 			if (a.action === 'run_sequence' && a.sequence) {
@@ -368,7 +373,8 @@ export function registerComputer(server: McpServer, memory = new MemoryStore(), 
 			}
 
 			show.caption(narrate(a), {ttl: 1.5 + (pace.paceMs / 1000)});
-			const result = await trace.around(a, 'call', async () => performAction(a, space, show), (r) => r.structuredContent);
+			const watched = changeActions.has(a.action) ? await snapshot() : undefined;
+			const result = await withChanges(await trace.around(a, 'call', async () => performAction(a, space, show), (r) => r.structuredContent), watched, space);
 			await sleep(pace.paceMs);
 			if ((a.action === 'find' || a.action === 'click_text') && result.structuredContent) {
 				learner.afterFind(result.structuredContent, a.app);
@@ -1036,6 +1042,80 @@ function traceScriptEnd(id: number, steps: unknown[], result: ScriptResult, work
 		ends_with_check: last.action === 'wait_for' || last.action === 'assert',
 		elapsed_ms: result.elapsed_ms,
 	});
+}
+
+/** Single actions that report what they changed (see axDiff.ts). */
+const changeActions = new Set<string>(['left_click', 'right_click', 'middle_click', 'double_click', 'triple_click', 'left_click_drag', 'key', 'type', 'paste', 'click_text', 'scroll', 'open']);
+
+/** Apps whose tree is too slow to read twice per action (some Electron apps): skipped until then. */
+const slowTrees = new Map<string, number>();
+const slowTreeMs = 600;
+
+/** The frontmost window's tree, for comparing after an action; undefined where it can't be read quickly. */
+async function snapshot(): Promise<Snapshot | undefined> {
+	if (process.env.COMPUTER_USE_MCP_CHANGES === '0') {
+		return undefined;
+	}
+
+	try {
+		assertPerceptionSupported();
+		const t0 = performance.now();
+		const tree = await getTree({});
+		const ms = performance.now() - t0;
+		if ((slowTrees.get(tree.app) ?? 0) > Date.now()) {
+			return undefined;
+		}
+
+		if (ms > slowTreeMs) {
+			slowTrees.set(tree.app, Date.now() + (10 * 60_000));
+			return undefined;
+		}
+
+		return {app: tree.app, title: tree.window?.title, nodes: tree.nodes};
+	} catch {
+		return undefined;
+	}
+}
+
+/**
+ * Append what changed since `before` to a tool result, once the window's outline has stopped
+ * changing (up to about a second), so the model can often skip the screenshot.
+ */
+async function withChanges(result: CallToolResult, before: Snapshot | undefined, space: ScreenSpace): Promise<CallToolResult> {
+	if (!before || result.isError) {
+		return result;
+	}
+
+	try {
+		const opts = {
+			screen: {
+				x: 0, y: 0, w: space.width, h: space.height,
+			}, scale: space.scale,
+		};
+		let after: Snapshot | undefined;
+		let text: string | undefined;
+		for (let i = 0; i < 6; i++) {
+			// eslint-disable-next-line no-await-in-loop
+			await sleep(100);
+			// eslint-disable-next-line no-await-in-loop
+			const next = await snapshot();
+			if (!next) {
+				return result;
+			}
+
+			const nextText = describeChanges(before, next, opts);
+			if (after && nextText === text) {
+				break;
+			}
+
+			after = next;
+			text = nextText;
+		}
+
+		return text ? {...result, content: [...result.content, {type: 'text', text: `changes:\n${text}`}]} : result;
+	} catch {
+		return result;
+	}
 }
 
 /**
