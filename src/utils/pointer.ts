@@ -10,6 +10,7 @@ export type XY = {x: number; y: number};
 const holdMs = 80;
 /** Roughly one frame at 60fps between drag steps. */
 const stepMs = 16;
+const frameStepMs = stepMs;
 
 /** Ease in-out over t in [0, 1], so moves start and end slowly like a hand would. */
 export function easeInOut(t: number): number {
@@ -238,16 +239,19 @@ foreach ($step in ($env:COMPUTER_USE_MCP_STEPS -split ';')) {
  * Move the mouse by (dx, dy) as relative motion with real deltas. This is what turns a game
  * camera, including when the cursor is locked to the window centre (first person, shift-lock).
  */
-export async function moveRelative(dx: number, dy: number): Promise<void> {
-	const steps = relativeSteps(dx, dy);
+export async function moveRelative(dx: number, dy: number, opts: {fast?: boolean} = {}): Promise<void> {
+	// fast (for aim): a few big steps a few ms apart; games apply each delta whole, so nothing is lost
+	const steps = opts.fast ? relativeSteps(dx, dy, Math.min(4, Math.max(1, Math.ceil(Math.hypot(dx, dy) / 150)))) : relativeSteps(dx, dy);
+	const stepMs = opts.fast ? 4 : frameStepMs;
 
 	if (macNativeInput()) {
-		const start = await mouse.getPosition();
+		// Every event stays where the cursor is and carries the motion only in its delta fields. A game
+		// that has captured the mouse reads just those; events whose position wanders (off screen on a
+		// long turn) lose part of their motion, measured in Roblox at 15-30 counts per 2,600, and the
+		// cursor would end up parked over some other window, where the next click lands
+		const {x, y} = await mouse.getPosition();
 		const ops: MacOp[] = [];
-		let {x, y} = start;
 		for (const d of steps) {
-			x += d.x;
-			y += d.y;
 			ops.push(['move', x, y, d.x, d.y], ['sleep', stepMs]);
 		}
 
@@ -290,4 +294,28 @@ export async function moveRelative(dx: number, dy: number): Promise<void> {
 		// eslint-disable-next-line no-await-in-loop
 		await sleep(stepMs);
 	}
+}
+
+/** How long a click in place holds the button: long enough for a game that reads input once a frame. */
+const pressHoldMs = 50;
+
+/**
+ * Press and release `button` where the pointer is, held for a few frames, without moving it (a
+ * move would turn a locked game camera). For firing in games.
+ */
+export async function pressInPlace(button: DragButton): Promise<void> {
+	if (macNativeInput()) {
+		const {x, y} = await mouse.getPosition();
+		runMac([['down', button, x, y], ['sleep', pressHoldMs], ['up', button, x, y]]);
+		return;
+	}
+
+	if (winNativeInput()) {
+		await playWinEvents([[0, 'b', button, true, 1], [pressHoldMs, 'b', button, false, 1]], pressHoldMs + 10);
+		return;
+	}
+
+	await mouse.pressButton(nutButton[button]);
+	await sleep(pressHoldMs);
+	await mouse.releaseButton(nutButton[button]);
 }

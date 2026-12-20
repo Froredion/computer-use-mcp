@@ -97,7 +97,7 @@ function run(argv) {
 				const x = Math.round(s.x + ((ev[3] - s.x) * ev[5]));
 				const y = Math.round(s.y + ((ev[4] - s.y) * ev[5]));
 				moveTo(x, y, x - cur.x, y - cur.y);
-			} else if (kind === 'r') moveTo(cur.x + ev[2], cur.y + ev[3], ev[2], ev[3]);
+			} else if (kind === 'r') moveTo(cur.x, cur.y, ev[2], ev[3]); // motion in the delta fields only (see pointer.ts moveRelative)
 			else if (kind === 's') {
 				// Pixel units; the wheel axes count up/left as positive
 				const e = $.CGEventCreateScrollWheelEvent2 ? $.CGEventCreateScrollWheelEvent2(null, 0, 2, -ev[3], -ev[2], 0) : $.CGEventCreateScrollWheelEvent(null, 0, 2, -ev[3], -ev[2]);

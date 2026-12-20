@@ -995,6 +995,18 @@ static class Helper {
 				}
 
 				byte[] bgra = Bgra(small);
+				if (req.ContainsKey("rgb") && req["rgb"] is bool && (bool)req["rgb"]) {
+					// Colour, for matching things that differ from their surroundings by hue more than brightness
+					var rgb = new byte[w * h * 3];
+					for (int i = 0; i < w * h; i++) {
+						rgb[i * 3] = bgra[i * 4 + 2];
+						rgb[i * 3 + 1] = bgra[i * 4 + 1];
+						rgb[i * 3 + 2] = bgra[i * 4];
+					}
+
+					return new Dictionary<string, object> { { "w", w }, { "h", h }, { "rgb", Convert.ToBase64String(rgb) } };
+				}
+
 				var gray = new byte[w * h];
 				for (int i = 0; i < gray.Length; i++) {
 					gray[i] = (byte)((bgra[i * 4] * 29 + bgra[i * 4 + 1] * 150 + bgra[i * 4 + 2] * 77) >> 8);

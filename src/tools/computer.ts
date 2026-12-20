@@ -16,7 +16,9 @@ import {encodeScreenshot, grabScreen} from '../utils/screenshot.js';
 import {
 	getApiImageSize, getSizeToApiScale, toLogicalPoint, type ScreenSpace,
 } from '../utils/scaling.js';
-import {drag, moveRelative, type DragButton} from '../utils/pointer.js';
+import {
+	drag, moveRelative, pressInPlace, type DragButton,
+} from '../utils/pointer.js';
 import {
 	compileSequence, playWithNut, sequenceSchema, stepActions, type Sequence,
 } from '../utils/sequence.js';
@@ -28,7 +30,10 @@ import {
 import {
 	runScript, scriptActions, validateScript, type ResolvedStep, type ScriptDeps, type ScriptResult,
 } from '../utils/script.js';
-import {assertPerceptionSupported} from '../utils/perceptionHelper.js';
+import {assertPerceptionSupported, helperCall} from '../utils/perceptionHelper.js';
+import {
+	aimLoop, findView, viewJumped, type Gain,
+} from '../utils/aim.js';
 import {fillParams, MemoryStore} from '../utils/memory.js';
 import {
 	appScript, clipboardGet, clipboardSet, defaultLanguage, openTarget, type ScriptLanguage,
@@ -108,6 +113,7 @@ const ActionEnum = z.enum([
 	'left_mouse_down',
 	'left_mouse_up',
 	'mouse_move_relative',
+	'aim',
 	'hold_key',
 	'wait',
 	'right_click',
@@ -140,7 +146,8 @@ const perceptionActions = new Set(['ui_tree', 'find', 'click_text', 'wait_for', 
 const actionDescription = `The action:
 * key (text "ctrl+s", "Return"), type (text; \\n presses Return), hold_key (text, duration s, max 10), wait (duration s, max 10; rarely needed: get_screenshot and wait_for already wait)
 * left_click, right_click, middle_click, double_click, triple_click (selects a line or cell's text): at coordinate if given
-* mouse_move (coordinate), mouse_move_relative (offset [dx, dy]: turns a locked game camera; +dx right, +dy down), get_cursor_position
+* mouse_move (coordinate), mouse_move_relative (offset [dx, dy]: raw mouse motion, turns a locked game camera, +dx right, +dy down; how far depends on the game's sensitivity, often far more than the same distance on screen, so use it to look around and aim to point at something), get_cursor_position
+* aim (coordinate: a target in a game with a locked camera): turns the camera until that point is under the crosshair, checking with the screen as it goes (one call, about 0.5 s); button "left" then fires once. start_coordinate is the crosshair (default: the cursor, which a locked game holds at its centre). Use it instead of mouse_move_relative to aim at things
 * left_click_drag, right_click_drag (turns a 3D/game camera by the distance dragged), middle_click_drag: from start_coordinate (default: the cursor) to coordinate, eased
 * left_mouse_down / left_mouse_up (at coordinate if given), for custom drags and held clicks
 * scroll: coordinate and text "up"/"down"/"left"/"right", optionally ":N" pixels (default 300), e.g. "down:500"
@@ -384,6 +391,18 @@ function showMatch(show: Presenter, scale: number, match: {box?: number[]} | und
 
 const asPoint = (c: [number, number]) => ({x: c[0], y: c[1]});
 
+/** The game's mouse gain as the last aim measured it, so the next aim starts close to right. */
+let aimGain: Gain | undefined;
+/** The game view aim found (logical points), so the crosshair is known for the next aim. */
+let aimView: {x: number; y: number; w: number; h: number} | undefined;
+/**
+ * Whether the mouse is turning a game camera (after mouse_move_relative or aim, until an absolute
+ * mouse action). The OS cursor is hidden and parked somewhere arbitrary then, so the screenshot's
+ * cursor marker would point at nothing: it's left off.
+ */
+let gameCamera = false;
+const absolutePointerActions = new Set<string>(['mouse_move', 'left_click', 'right_click', 'middle_click', 'double_click', 'triple_click', 'left_click_drag', 'right_click_drag', 'middle_click_drag', 'left_mouse_down', 'left_mouse_up', 'click_text', 'scroll']);
+
 /** One action, as a single tool call or a run_script step. Coordinates are screenshot pixels. */
 async function performAction(args: ActionArgs, space: ScreenSpace, show: Presenter): Promise<CallToolResult> {
 	const {
@@ -394,6 +413,10 @@ async function performAction(args: ActionArgs, space: ScreenSpace, show: Present
 
 	if (perceptionActions.has(action)) {
 		assertPerceptionSupported();
+	}
+
+	if (absolutePointerActions.has(action) && (coordinate || action === 'click_text')) {
+		gameCamera = false;
 	}
 
 	// Scale coordinates from API image space to logical screen space, and check they're on screen
@@ -617,8 +640,107 @@ async function performAction(args: ActionArgs, space: ScreenSpace, show: Present
 				throw new Error('offset (dx, dy) required for mouse_move_relative');
 			}
 
+			gameCamera = true;
 			await moveRelative(Math.round(offset[0] * scale), Math.round(offset[1] * scale));
 			return jsonResult({ok: true});
+		}
+
+		case 'aim': {
+			if (!scaledCoordinate) {
+				throw new Error('coordinate (the target, in screenshot pixels) required for aim');
+			}
+
+			if (button && button !== 'left' && button !== 'right') {
+				throw new Error('aim fires with button "left" or "right"');
+			}
+
+			assertPerceptionSupported();
+			gameCamera = true;
+			const t0 = performance.now();
+			const deps = {
+				async grab(rect: {x: number; y: number; w: number; h: number}) {
+					// In colour: a target often matches its surroundings' brightness and differs only by hue
+					const t = await helperCall<{w: number; h: number; rgb: string}>('thumb', {...rect, maxw: rect.w, rgb: true});
+					return {
+						w: t.w, h: t.h, data: new Uint8Array(Buffer.from(t.rgb, 'base64')), c: 3,
+					};
+				},
+				async move(dx: number, dy: number) {
+					await moveRelative(dx, dy, {fast: true});
+				},
+				sleep: async (ms: number) => new Promise<void>((resolve) => {
+					setTimeout(resolve, ms);
+				}),
+			};
+			const screenSize = {width: space.width, height: space.height};
+			const grabScreen = async () => {
+				const t = await helperCall<{w: number; h: number; gray: string}>('thumb', {
+					x: 0, y: 0, w: space.width, h: space.height, maxw: 640,
+				});
+				return {
+					w: t.w, h: t.h, data: new Uint8Array(Buffer.from(t.gray, 'base64')), scale: t.w / space.width,
+				};
+			};
+
+			// A game that has just captured the mouse measures its first mouse event from the cursor to
+			// its view's centre, turning the camera once. Send that event now, with no motion, and
+			// refuse to aim if the view jumped: the coordinate was read off a view that's gone.
+			const beforeNudge = await grabScreen();
+			await moveRelative(0, 0, {fast: true});
+			await deps.sleep(120);
+			const afterNudge = await grabScreen();
+			if (viewJumped(beforeNudge, afterNudge)) {
+				aimView = undefined;
+				return jsonResult({
+					ok: false, error: 'the view jumped as the game took the mouse (its first mouse event turns the camera); take a new screenshot and aim again', fired: false,
+				});
+			}
+
+			// The crosshair is the centre of the game's view: given, remembered, or found by turning a little
+			if (!scaledStart && !aimView) {
+				// A bigger turn if the first changed too little (a game with low mouse sensitivity)
+				aimView = await findView({...deps, grabScreen}, screenSize) ?? await findView({...deps, grabScreen}, screenSize, 200);
+			}
+
+			let crosshair: {x: number; y: number};
+			if (scaledStart) {
+				crosshair = {x: scaledStart[0], y: scaledStart[1]};
+			} else if (aimView) {
+				crosshair = {x: aimView.x + (aimView.w / 2), y: aimView.y + (aimView.h / 2)};
+			} else {
+				throw new Error('aim could not find the game view (turning the camera changed nothing on screen). Is the game focused with the mouse captured? Or give start_coordinate: the crosshair');
+			}
+
+			const r = await aimLoop(deps, {
+				target: asPoint(scaledCoordinate), crosshair, screen: screenSize, gain: aimGain,
+			});
+			if (r.gain) {
+				aimGain = r.gain;
+			}
+
+			if (!r.ok) {
+				// Measure again next time: the view or the game may have changed
+				aimView = undefined;
+				aimGain = undefined;
+			}
+
+			let fired = false;
+			if (r.ok && button) {
+				await pressInPlace(button);
+				fired = true;
+			}
+
+			return jsonResult({
+				ok: r.ok,
+				...(r.reason ? {error: r.reason, steps: r.steps.map((st) => [...st.counts, st.error_after ?? null]), counts_per_point: r.gain && [Math.round(r.gain.x * 1000) / 1000, Math.round(r.gain.y * 1000) / 1000]} : {}),
+				off_by: Math.round(r.residual / scale),
+				crosshair: [Math.round(crosshair.x / scale), Math.round(crosshair.y / scale)],
+				moves: r.steps.length,
+				fired,
+				ms: Math.round(performance.now() - t0),
+				// Where the target ended up, in screenshot pixels
+				target: [Math.round(r.target.x / scale), Math.round(r.target.y / scale)],
+			});
 		}
 
 		case 'hold_key': {
@@ -767,10 +889,12 @@ async function performAction(args: ActionArgs, space: ScreenSpace, show: Present
 			const image = await grabScreen();
 			const {width: imageWidth, height: imageHeight} = getApiImageSize(await screen.width(), await screen.height());
 
-			// The cursor is in logical coordinates; mark it in API image coordinates
-			const optimizedBuffer = await encodeScreenshot(image, imageWidth, imageHeight, {
-				x: Math.floor(cursorPos.x / scale), y: Math.floor(cursorPos.y / scale),
-			});
+			// The cursor is in logical coordinates; mark it in API image coordinates (not while it turns a game camera)
+			const optimizedBuffer = await encodeScreenshot(image, imageWidth, imageHeight, gameCamera
+				? undefined
+				: {
+					x: Math.floor(cursorPos.x / scale), y: Math.floor(cursorPos.y / scale),
+				});
 
 			// Convert optimized buffer to base64
 			const base64Data = optimizedBuffer.toString('base64');
@@ -784,6 +908,7 @@ async function performAction(args: ActionArgs, space: ScreenSpace, show: Present
 							// These may differ from the actual display due to scaling for API limits
 							image_width: imageWidth,
 							image_height: imageHeight,
+							...(gameCamera ? {cursor: 'not marked: the mouse is turning a game camera, so the crosshair is the game\'s own (the centre of its view)'} : {}),
 							...(settled ? {settle_ms: settled.ms, ...(settled.settled ? {} : {still_changing: true})} : {}),
 						}),
 					},

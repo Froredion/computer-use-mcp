@@ -22,7 +22,7 @@
 //   ocr {x, y, w, h, fast?}         {"lines": [{text, conf, x, y, w, h}], "ms_capture", "ms_ocr"}
 //   ocrfind {x, y, w, h, text, fast?} like ocr, but each line containing `text` also gets the
 //                                   box of that substring as {mx, my, mw, mh}
-//   thumb {x, y, w, h, maxw}        grey thumbnail for change detection: {"w", "h", "gray": base64}
+//   thumb {x, y, w, h, maxw, rgb?}  grey thumbnail for change detection: {"w", "h", "gray": base64}; with rgb: true, {"w", "h", "rgb"} (3 bytes a pixel)
 //   pixel {x, y}                    {"hex": "#rrggbb"} in sRGB
 //
 // Any request may carry "exclude": pid, the overlay helper's process: screen captures (ocr, ocrfind,
@@ -479,6 +479,17 @@ func thumb(_ req: [String: Any]) throws -> [String: Any] {
 	let scale = min(1.0, Double(maxw) / Double(image.width))
 	let w = max(1, Int(Double(image.width) * scale))
 	let h = max(1, Int(Double(image.height) * scale))
+	if req["rgb"] as? Bool ?? false {
+		// Colour, for matching things that differ from their surroundings by hue more than brightness
+		let rgba = render(image, width: w, height: h, gray: false)
+		var rgb = [UInt8](repeating: 0, count: w * h * 3)
+		for i in 0..<(w * h) {
+			rgb[i * 3] = rgba[i * 4]
+			rgb[i * 3 + 1] = rgba[i * 4 + 1]
+			rgb[i * 3 + 2] = rgba[i * 4 + 2]
+		}
+		return ["w": w, "h": h, "rgb": Data(rgb).base64EncodedString()]
+	}
 	let bytes = render(image, width: w, height: h, gray: true)
 	return ["w": w, "h": h, "gray": Data(bytes).base64EncodedString()]
 }
