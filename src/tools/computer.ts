@@ -9,7 +9,7 @@ import {
 	Key,
 } from '@nut-tree-fork/nut-js';
 import {execFileSync} from 'node:child_process';
-import {appendFileSync} from 'node:fs';
+import {appendFileSync, writeFileSync} from 'node:fs';
 import sharp from 'sharp';
 import {toKeys} from '../utils/xdotoolStringToKeys.js';
 import {jsonResult} from '../utils/response.js';
@@ -507,7 +507,14 @@ async function detectIn(det: Detector, region: {x: number; y: number; w: number;
 	const maxw = Math.min(Math.round(region.w * 2), det.info.input[1]);
 	const t = await helperCall<{w: number; h: number; rgb: string}>('thumb', {...region, maxw, rgb: true});
 	const t0 = performance.now();
-	const found = await det.detect({w: t.w, h: t.h, data: new Uint8Array(Buffer.from(t.rgb, 'base64'))}, {threshold});
+	const data = new Uint8Array(Buffer.from(t.rgb, 'base64'));
+	// COMPUTER_USE_MCP_WALK_FRAMES=dir: keep every frame looked at (PPM), for debugging what the detector saw
+	const framesDir = process.env.COMPUTER_USE_MCP_WALK_FRAMES;
+	if (framesDir) {
+		writeFileSync(`${framesDir}/${Date.now()}.ppm`, Buffer.concat([Buffer.from(`P6 ${t.w} ${t.h} 255\n`), Buffer.from(data)]));
+	}
+
+	const found = await det.detect({w: t.w, h: t.h, data}, {threshold});
 	const k = region.w / t.w;
 	return {
 		dets: found.map((d) => ({
