@@ -11,7 +11,7 @@
  * counts. Nothing in this file touches the screen or the keyboard: those come in as deps, so the
  * loop can be tested against a simulated world.
  */
-import type {Detection} from './detector.js';
+import {overlap, type Detection} from './detector.js';
 
 export type WalkDeps = {
 	/**
@@ -78,6 +78,12 @@ export function track(dets: Detection[], cls: string, prev: Box, slack = 0): Det
 	let bestD = Number.POSITIVE_INFINITY;
 	for (const d of dets) {
 		if (d.cls !== cls) {
+			continue;
+		}
+
+		// Not much smaller (close up, it can grow fast): a small lookalike such as a pointer is not it
+		const size = Math.max(d.w, d.h) / Math.max(prev.w, prev.h);
+		if (size < 0.6 || size > 3) {
 			continue;
 		}
 
@@ -156,9 +162,56 @@ export async function walkTo(deps: WalkDeps, opts: WalkOptions): Promise<WalkRes
 		gain,
 	});
 
+	// The game's own interface (a pointer, an icon) can look like the target. It stays put on screen
+	// when the view turns and the world doesn't: a box in the same place just before and just after a
+	// turn that should have moved it by more than its size, twice, is ignored from then on
+	const hud: (Box & {cls: string; n: number})[] = [];
+	const isHud = (d: Detection) => hud.some((h) => h.n >= 2 && h.cls === d.cls && overlap(h, d) > 0.5);
+	// Seen to stay put once: not trusted enough to hide, but not taken for the target either
+	const maybeHud = (d: Detection) => hud.some((h) => h.cls === d.cls && overlap(h, d) > 0.5);
+	// The frames since the last turn, and the check of the frames after it
+	let recent: Detection[][] = [];
+	let check: {before: Detection[]; shift: number; frames: number; counted: Set<object>} | undefined;
+	// How far the view has been pitched in all (counts), to level it again
+	let pitched = 0;
+	const turn = async (dx: number, dy: number) => {
+		await deps.turn(dx, dy);
+		pitched += dy;
+		const shift = gain ? Math.hypot(dx, dy) / Math.abs(gain) : Math.hypot(dx, dy) * 2;
+		check = {
+			before: recent.flat(), shift, frames: 3, counted: new Set(),
+		};
+		recent = [];
+	};
+
 	const look = async () => {
 		frames++;
-		return deps.look();
+		const dets = await deps.look();
+		if (check) {
+			for (const d of dets) {
+				if (check.shift > Math.max(d.w, d.h) * 1.5 && check.before.some((b) => b.cls === d.cls && overlap(b, d) > 0.7)) {
+					let h = hud.find((x) => x.cls === d.cls && overlap(x, d) > 0.5);
+					if (!h) {
+						h = {
+							cls: d.cls, x: d.x, y: d.y, w: d.w, h: d.h, n: 0,
+						};
+						hud.push(h);
+					}
+
+					if (!check.counted.has(h)) {
+						check.counted.add(h);
+						h.n++;
+					}
+				}
+			}
+
+			if (--check.frames <= 0) {
+				check = undefined;
+			}
+		}
+
+		recent = [...recent.slice(-2), dets];
+		return dets.filter((d) => !isHud(d));
 	};
 
 	// The last box whose size gave a distance, to carry the estimate on by its width once the box
@@ -208,6 +261,8 @@ export async function walkTo(deps: WalkDeps, opts: WalkOptions): Promise<WalkRes
 
 		// Learn the turn rate from anything in view (the target if it's there): a small turn, then
 		// how far it moved on screen once the screen shows the turn; bigger turns until it visibly moves
+		// The thing calibrate last saw, where it is now
+		let calibrated: Detection | undefined;
 		const calibrate = async (ref0: Detection): Promise<boolean> => {
 			let ref = ref0;
 			// Toward its side of the view, so the turn brings it toward the middle, not out of view
@@ -216,15 +271,18 @@ export async function walkTo(deps: WalkDeps, opts: WalkOptions): Promise<WalkRes
 			for (let i = 0; i < 6; i++) {
 				const prev = ref;
 				const before = centre(prev);
-				await deps.turn(counts, 0);
+				await turn(counts, 0);
 				await deps.sleep(settleMs);
-				const now = await lookFor((dets) => reacquire(dets, prev.cls, prev));
+				// A level turn moves things sideways only: the same thing is at the same height on screen
+				const level = (x: Detection) => !maybeHud(x) && Math.abs(centre(x).y - before.y) < Math.max(20, prev.h);
+				const now = await lookFor((dets) => reacquire(dets.filter(level), prev.cls, prev));
 				if (!now) {
 					return false;
 				}
 
 				const moved = before.x - centre(now).x;
 				ref = now;
+				calibrated = now;
 				if (Math.abs(moved) >= 10) {
 					gain = counts / moved;
 					return true;
@@ -250,12 +308,20 @@ export async function walkTo(deps: WalkDeps, opts: WalkOptions): Promise<WalkRes
 		// small steps, and the rate is measured on the first thing that comes into view
 		let sweep = 0;
 		while (!target && sweep < (gain === undefined ? 40 : 14)) {
-			await deps.turn(gain === undefined ? 40 : Math.round(gain * view.w * 0.5), 0);
+			await turn(gain === undefined ? 40 : Math.round(gain * view.w * 0.5), 0);
 			searched++;
 			sweep++;
 			await deps.sleep(settleMs + 40);
 			dets = await look();
 			target = pick(dets, cls, undefined, pickScore) ?? pick(await look(), cls, undefined, pickScore);
+			if (target) {
+				// A frame taken while the turn was still reaching the screen puts it in the wrong place:
+				// confirm on a settled frame, where it is now
+				await deps.sleep(settleMs);
+				const seen = target;
+				target = await lookFor((d) => reacquire(d.filter((x) => x.score >= pickScore), cls, seen), 2);
+			}
+
 			if (!target && gain === undefined) {
 				const anything = dets.filter((d) => d.score >= pickScore).sort((p, q) => (q.w * q.h) - (p.w * p.h))[0];
 				if (anything && await calibrate(anything)) {
@@ -265,7 +331,24 @@ export async function walkTo(deps: WalkDeps, opts: WalkOptions): Promise<WalkRes
 			}
 		}
 
-		deps.trace?.({phase: 'found', target: target && [Math.round(target.x), Math.round(target.y), Math.round(target.w), Math.round(target.h)], searched, gain});
+		// Nothing sure anywhere: far things score low. Once more around, taking a weaker sighting that
+		// is there again, in the same place, on a second look (and is no part of the game's interface)
+		if (!target && gain !== undefined && pickScore > 0.3) {
+			for (let i = 0; !target && i < 14; i++) {
+				await turn(Math.round(gain * view.w * 0.5), 0);
+				searched++;
+				await deps.sleep(settleMs + 40);
+				const weak = pick((await look()).filter((d) => !maybeHud(d)), cls, undefined, 0.3);
+				if (weak) {
+					await deps.sleep(30);
+					target = (await look()).find((d) => d.cls === cls && overlap(d, weak) > 0.5 && !maybeHud(d));
+				}
+			}
+		}
+
+		deps.trace?.({
+			phase: 'found', target: target && [Math.round(target.x), Math.round(target.y), Math.round(target.w), Math.round(target.h)], searched, gain,
+		});
 		if (!target) {
 			return result(false, `no ${cls} in view, even after turning around`);
 		}
@@ -273,13 +356,20 @@ export async function walkTo(deps: WalkDeps, opts: WalkOptions): Promise<WalkRes
 		// 2. The turn rate, if still unknown: measured on the target itself
 		if (gain === undefined) {
 			const ok = await calibrate(target);
-			target = await lookFor((d) => reacquire(d, cls, target!)) ?? target;
+			// Where calibration last saw it, followed by position (by size alone, a lookalike could pass)
+			const last = calibrated ?? target;
+			target = await lookFor((d) => track(d.filter((x) => !maybeHud(x)), cls, last)) ?? last;
 			if (!ok || gain === undefined) {
 				return result(false, 'could not measure how far the camera turns (the target did not move on screen when turning)');
 			}
 		}
 
-		const g = gain;
+		let g = gain;
+		// The last steering turn, its counts and the on-screen shift it was predicted to make
+		let lastTurn: {dx: number; dy: number; sx: number; from: number} | undefined;
+		let undone = false;
+		// Whether this stall has been checked for following the game's interface
+		let stallTested = false;
 		// 3. Walk: centre it horizontally, keep it a little below the middle, hold forward, until close
 		let cur: Detection = target;
 		let lost = 0;
@@ -307,9 +397,13 @@ export async function walkTo(deps: WalkDeps, opts: WalkOptions): Promise<WalkRes
 				const dx = Math.round(ex * 0.5 * g);
 				const dy = Math.round(ey * 0.5 * Math.abs(g));
 				if (dx !== 0 || dy !== 0) {
-					await deps.turn(dx, dy);
+					await turn(dx, dy);
 					const sx = -dx / g;
 					const sy = -dy / Math.abs(g);
+					lastTurn = {
+						dx, dy, sx, from: c.x,
+					};
+					undone = false;
 					expected = {...cur, x: cur.x + sx, y: cur.y + sy};
 					// The turn rate is measured roughly: allow for the prediction being well off
 					slack = 0.5 * Math.hypot(sx, sy);
@@ -337,8 +431,53 @@ export async function walkTo(deps: WalkDeps, opts: WalkOptions): Promise<WalkRes
 			const progressed = dist === undefined ? cur.h > progressHeight * 1.08 : dist < progressDist - 0.6;
 			if (progressed) {
 				progressAt = deps.now();
+				stallTested = false;
 				progressDist = dist ?? progressDist;
 				progressHeight = cur.h;
+			} else if (facing && deps.now() - progressAt > 1500 && !stallTested) {
+				// Stalled on something: is it in the world at all? Turn by a few of its widths and look. If it
+				// stayed put, it's the game's interface: drop it and pick the target again
+				stallTested = true;
+				const was = cur;
+				await press(keys.forward, false);
+				const tdx = Math.round(Math.max(cur.w, cur.h, 30) * 3 * g);
+				await turn(tdx, 0);
+				await deps.sleep(settleMs);
+				// A few frames: the detector may miss it in one
+				const stayed = await lookFor((dets) => dets.find((d) => d.cls === cls && overlap(d, was) > 0.7));
+				await turn(-tdx, 0);
+				await deps.sleep(settleMs);
+				if (stayed) {
+					hud.push({
+						cls, x: cur.x, y: cur.y, w: cur.w, h: cur.h, n: 2,
+					});
+					// Following that pitched the view to it: level the view as it was at the start
+					if (pitched !== 0) {
+						await turn(0, -pitched);
+						await deps.sleep(settleMs);
+					}
+
+					let again = pick(await look(), cls, undefined, pickScore);
+					// Out of view by now, perhaps: look around for it
+					for (let i = 0; !again && i < 14; i++) {
+						await turn(Math.round(g * view.w * 0.5), 0);
+						searched++;
+						await deps.sleep(settleMs + 40);
+						again = pick(await look(), cls, undefined, pickScore);
+					}
+
+					if (!again) {
+						return result(false, `lost sight of the ${cls} (what it was following is part of the game's interface)`);
+					}
+
+					cur = again;
+					target = again;
+					expected = again;
+					slack = 0;
+				}
+
+				progressAt = deps.now();
+				continue;
 			} else if (facing && deps.now() - progressAt > 1500) {
 				if (sidesteps >= 4) {
 					return result(false, 'blocked: walking toward it makes no progress, even after stepping aside');
@@ -352,6 +491,7 @@ export async function walkTo(deps: WalkDeps, opts: WalkOptions): Promise<WalkRes
 				await deps.sleep(450 + (sidesteps * 150));
 				await press(side, false);
 				sidesteps++;
+				stallTested = false;
 				jumped = true;
 				progressAt = deps.now();
 				waitMs = settleMs;
@@ -359,22 +499,46 @@ export async function walkTo(deps: WalkDeps, opts: WalkOptions): Promise<WalkRes
 
 			await deps.sleep(waitMs);
 			dets = await look();
+			// Something that has stayed put on screen once is only taken when nothing else will do
+			const world = dets.filter((d) => !maybeHud(d));
 			// Where the turn should have moved it, or (a frame from before the turn) where it was. After a
 			// few misses, a wider window around it (it may have moved on); after a sidestep (the whole
 			// view shifts), whatever looks most like it. Never a different one far away.
 			const prev = cur;
-			const next = track(dets, cls, expected, slack) ?? track(dets, cls, prev)
-				?? (lost >= 2 ? track(dets, cls, expected, slack + (view.w * 0.12)) : undefined)
-				?? (jumped ? reacquire(dets.filter((d) => d.score >= pickScore), cls, prev) : undefined);
+			const next = track(world, cls, expected, slack) ?? track(world, cls, prev)
+				?? (lost >= 2 ? track(world, cls, expected, slack + (view.w * 0.12)) : undefined)
+				?? (jumped ? reacquire(dets.filter((d) => d.score >= pickScore && !maybeHud(d)), cls, prev) : undefined);
 			deps.trace?.({
-				t: Math.round(deps.now() - t0), seen: dets.filter((d) => d.cls === cls).map((d) => [Math.round(d.x), Math.round(d.y), Math.round(d.w), Math.round(d.h)]), expected: [Math.round(expected.x), Math.round(expected.y)], slack: Math.round(slack), hit: Boolean(next), lost, dist: lastDistance && Math.round(lastDistance * 10) / 10,
+				t: Math.round(deps.now() - t0), seen: dets.filter((d) => d.cls === cls).map((d) => [Math.round(d.x), Math.round(d.y), Math.round(d.w), Math.round(d.h)]), expected: [Math.round(expected.x), Math.round(expected.y)], slack: Math.round(slack), hit: Boolean(next), lost, hud: hud.map((h) => [Math.round(h.x), Math.round(h.y), h.n]), dist: lastDistance && Math.round(lastDistance * 10) / 10,
 			});
+			if (next && lastTurn && lost === 0 && Math.abs(lastTurn.sx) >= 40) {
+				// Measure the turn rate again on what the turn actually did (the first measure is rough,
+				// and away from the middle a view moves more per degree): blend it in, within reason
+				const moved = centre(next).x - lastTurn.from;
+				const ratio = moved / lastTurn.sx;
+				if (ratio > 0.4 && ratio < 2.5) {
+					g = (g * 0.5) + ((g / ratio) * 0.5);
+					gain = g;
+				}
+			}
+
 			if (next) {
+				lastTurn = undefined;
 				cur = next;
 				target = next;
 				lost = 0;
 				jumped = false;
-			} else if (++lost >= 8) {
+			} else if (++lost === 3 && lastTurn && !undone) {
+				// Gone right after a turn: the turn carried it out of view. Turn back and look there
+				await press(keys.forward, false);
+				await turn(-lastTurn.dx, -lastTurn.dy);
+				await deps.sleep(settleMs);
+				undone = true;
+				expected = prev;
+				slack = view.w * 0.15;
+				g *= 0.6;
+				gain = g;
+			} else if (lost >= 8) {
 				await press(keys.forward, false);
 				return result(false, `lost sight of the ${cls}`);
 			}

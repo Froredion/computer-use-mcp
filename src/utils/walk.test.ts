@@ -25,7 +25,7 @@ class World {
 	degPerCount = 0.5;
 	/** Detector imperfections: missed frames, box jitter, how old a frame is (ms), random numbers. */
 	noise = {
-		miss: 0, jitter: 0, lag: 0, rand: Math.random,
+		miss: 0, jitter: 0, lag: 0, rand: Math.random, realScores: false, pointer: false,
 	};
 
 	private readonly past: {t: number; dets: Detection[]}[] = [];
@@ -323,7 +323,7 @@ describe('walkTo in random worlds', () => {
 			const r = rng(seed);
 			const w = new World();
 			w.noise = {
-				miss: 0.15, jitter: 0.06, lag: 80, rand: r,
+				miss: 0.15, jitter: 0.06, lag: 80, rand: r, realScores: true, pointer: true,
 			};
 			w.degPerCount = 0.2 + (r() * 0.6);
 			w.yaw = r() * 360;
@@ -347,7 +347,7 @@ describe('walkTo in random worlds', () => {
 			}
 
 			const res = await walkTo(w.deps(), {
-				cls: 'package', view: w.view, stopAt: 5, timeoutMs: 40_000,
+				cls: 'package', view: w.view, stopAt: 5, timeoutMs: 40_000, pickScore: 0.5,
 			});
 			const d = w.distanceTo('package');
 			if (!res.ok || d > 7 || w.held.size > 0) {
