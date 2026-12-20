@@ -1,44 +1,72 @@
 /* eslint-disable no-await-in-loop -- polls a running game step by step */
-// Roblox Studio control for the first-person benchmark (macOS): open the generated place, start a
-// play test, read what the place's LocalScript prints (lines "CUBENCH ...", which Studio writes to
-// its log file), and quit Studio again without a save prompt.
+// Roblox Studio control for the first-person benchmark (macOS and Windows): open the generated
+// place, start a play test, read what the place's LocalScript prints (lines "CUBENCH ...", which
+// Studio writes to its log file), and quit Studio again without a save prompt. On Windows the
+// window and input work goes through studio-win.ps1, which refuses keys and clicks unless Studio is
+// the foreground window.
 import {execFileSync, spawn} from 'node:child_process';
 import {
 	existsSync, readdirSync, readFileSync, statSync,
 } from 'node:fs';
 import {homedir} from 'node:os';
-import {join} from 'node:path';
+import {dirname, join} from 'node:path';
+import {fileURLToPath} from 'node:url';
 import {writePlace} from './place.mjs';
 
-const logDir = join(homedir(), 'Library', 'Logs', 'Roblox');
+const windows = process.platform === 'win32';
+const logDir = windows
+	? join(process.env.LOCALAPPDATA ?? join(homedir(), 'AppData', 'Local'), 'Roblox', 'logs')
+	: join(homedir(), 'Library', 'Logs', 'Roblox');
+const winScript = join(dirname(fileURLToPath(import.meta.url)), 'studio-win.ps1');
+/**
+ * Run a studio-win.ps1 command; '' on failure (a refusal prints why and exits 3). The arguments go
+ * by name with a colon (-A:-40): under -File, a bare -40 is taken for a parameter name and dropped.
+ */
+const win = (command, a, b) => sh('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', winScript, command, ...(a === undefined ? [] : [`-A:${a}`]), ...(b === undefined ? [] : [`-B:${b}`])]);
 const sleep = async (ms) => new Promise((r) => {
 	setTimeout(r, ms);
 });
 
 const sh = (cmd, args) => {
 	try {
-		return execFileSync(cmd, args, {encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 15_000}).trim();
+		return execFileSync(cmd, args, {
+			encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 30_000, windowsHide: true,
+		}).trim();
 	} catch {
 		return '';
 	}
 };
 
-export const studioRunning = () => Boolean(sh('pgrep', ['-x', 'RobloxStudio']));
+export const studioRunning = () => (windows ? win('running') === '1' : Boolean(sh('pgrep', ['-x', 'RobloxStudio'])));
 
 export function quitStudio() {
 	// Killed rather than asked to quit: the place is generated, and a quit would ask to save it
-	sh('pkill', ['-9', '-x', 'RobloxStudio']);
+	if (windows) {
+		win('quit');
+	} else {
+		sh('pkill', ['-9', '-x', 'RobloxStudio']);
+	}
+}
+
+/** Physical pixels per point of Roblox's viewport units, when they're physical (Windows, scaled displays). */
+export function pixelRatio(logicalWidth) {
+	return windows ? Number(win('ratio')) / logicalWidth : 2;
 }
 
 const osa = (script) => sh('osascript', ['-e', script]);
 // Through System Events: Studio itself doesn't answer Apple events while it's loading, and a
 // `tell application "RobloxStudio"` then blocks for two minutes
-const activate = () => osa('tell application "System Events" to set frontmost of process "RobloxStudio" to true');
+const activate = () => (windows ? win('front') : osa('tell application "System Events" to set frontmost of process "RobloxStudio" to true'));
 /** Fill the screen with Studio's window, so the game view is big and in a known place. */
-const fillScreen = () => osa('tell application "System Events" to tell process "RobloxStudio" to tell window 1\nset position to {0, 25}\nset size to {2560, 1415}\nend tell');
+const fillScreen = () => (windows ? undefined : osa('tell application "System Events" to tell process "RobloxStudio" to tell window 1\nset position to {0, 25}\nset size to {2560, 1415}\nend tell'));
 
 /** A left click at the centre of Studio's window, which is inside the game view. */
 function clickViewCentre() {
+	if (windows) {
+		activate();
+		return win('click');
+	}
+
 	const js = `ObjC.import('CoreGraphics');
 const se = Application('System Events').processes.byName('RobloxStudio').windows[0];
 const [x, y] = se.position(); const [w, h] = se.size();
@@ -56,13 +84,18 @@ export const startView = {yaw: 0, pitch: -15};
 
 /** One mouse-moved event carrying (dx, dy) in its delta fields, which is what Roblox reads. */
 function nudge(dx, dy) {
+	if (windows) {
+		win('nudge', Math.round(dx), Math.round(dy));
+		return;
+	}
+
 	sh('osascript', ['-l', 'JavaScript', '-e', `ObjC.import('CoreGraphics'); const l = $.CGEventGetLocation($.CGEventCreate(null)); const e = $.CGEventCreateMouseEvent(null, 5, l, 0); $.CGEventSetIntegerValueField(e, $.kCGMouseEventDeltaX, ${Math.round(dx)}); $.CGEventSetIntegerValueField(e, $.kCGMouseEventDeltaY, ${Math.round(dy)}); $.CGEventPost($.kCGHIDEventTap, e);`]);
 }
 
 const wrapDeg = (d) => ((((d + 180) % 360) + 360) % 360) - 180;
 
 /** Test → Start Test Session → Test (Play, F5), through the menu: F5 is lost when a panel or a notification has focus. */
-const pressPlay = () => osa('tell application "System Events" to tell process "RobloxStudio" to click menu item "Test" of menu "Start Test Session" of menu item "Start Test Session" of menu "Test" of menu bar 1\nreturn "ok"') || osa('tell application "System Events" to key code 96');
+const pressPlay = () => (windows ? win('play') : osa('tell application "System Events" to tell process "RobloxStudio" to click menu item "Test" of menu "Start Test Session" of menu item "Start Test Session" of menu "Test" of menu bar 1\nreturn "ok"') || osa('tell application "System Events" to key code 96'));
 
 /** Parse "key=value" pairs; target entries become {x, y, on, hit}. */
 export function parseLine(line) {
@@ -170,18 +203,33 @@ export class Game {
 	 * (not through the server under test). +dx turns right (yaw falls), +dy looks down.
 	 */
 	async face(view, degPerCount = 0.5) {
-		for (let i = 0; i < 6; i++) {
-			const st = await this.settled();
+		let rate = degPerCount;
+		let st = await this.settled();
+		for (let i = 0; i < 8; i++) {
 			const dYaw = wrapDeg(view.yaw - st.yaw);
 			const dPitch = view.pitch - st.pitch;
 			if (Math.abs(dYaw) < 0.3 && Math.abs(dPitch) < 0.3) {
 				return st;
 			}
 
-			nudge(-dYaw / degPerCount, -dPitch / degPerCount);
+			const cx = Math.round(-dYaw / rate);
+			const cy = Math.round(-dPitch / rate);
+			nudge(cx, cy);
+			const next = await this.settled();
+			if (next.n === st.n && (cx !== 0 || cy !== 0)) {
+				console.error(`face: the game saw no mouse input for a nudge of ${cx},${cy} (lock=${next.lock}, mouse=${next.mouse.x},${next.mouse.y})`);
+			}
+
+			// Learn the turn per count from what happened (games and platforms differ)
+			const turned = Math.abs(wrapDeg(next.yaw - st.yaw));
+			if (Math.abs(cx) >= 4 && turned > 0.5) {
+				rate = turned / Math.abs(cx);
+			}
+
+			st = next;
 		}
 
-		return this.settled();
+		return st;
 	}
 
 	clicks(sinceIndex = 0) {
@@ -202,7 +250,12 @@ export async function startGame(placePath, {timeoutMs = 180_000} = {}) {
 	writePlace(placePath);
 	const since = Date.now() - 1000;
 	// `open -a RobloxStudio file` only starts Studio; these arguments open the file
-	spawn('/Applications/RobloxStudio.app/Contents/MacOS/RobloxStudio', ['-task', 'EditFile', '-localPlaceFile', placePath], {detached: true, stdio: 'ignore'}).unref();
+	if (windows) {
+		win('launch', placePath);
+	} else {
+		spawn('/Applications/RobloxStudio.app/Contents/MacOS/RobloxStudio', ['-task', 'EditFile', '-localPlaceFile', placePath], {detached: true, stdio: 'ignore'}).unref();
+	}
+
 	const deadline = Date.now() + timeoutMs;
 	let log;
 	while (!log && Date.now() < deadline) {

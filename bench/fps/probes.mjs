@@ -19,7 +19,10 @@ import {fileURLToPath} from 'node:url';
 import sharp from 'sharp';
 import {Client} from '@modelcontextprotocol/sdk/client/index.js';
 import {StdioClientTransport} from '@modelcontextprotocol/sdk/client/stdio.js';
-import {quitStudio, startGame, studioRunning} from './studio.mjs';
+import {screen} from '@nut-tree-fork/nut-js';
+import {
+	pixelRatio, quitStudio, startGame, studioRunning,
+} from './studio.mjs';
 
 const root = resolve(fileURLToPath(new URL('../..', import.meta.url)));
 const arg = (name, fallback) => {
@@ -39,9 +42,10 @@ const sleep = async (ms) => new Promise((r) => {
  * nearest predicted position (from the window's left edge), then each cluster's centre gives an
  * estimate; their mean is returned.
  */
-async function locateView(pngBase64, state, scale) {
+async function locateView(pngBase64, state, scale, vpPerPoint, seed) {
 	const {data, info} = await sharp(Buffer.from(pngBase64, 'base64')).removeAlpha().raw().toBuffer({resolveWithObject: true});
-	const on = Object.entries(state.targets).filter(([, t]) => t.on);
+	// Target positions in points
+	const on = Object.entries(state.targets).filter(([, t]) => t.on).map(([n, t]) => [n, {x: t.x / vpPerPoint, y: t.y / vpPerPoint}]);
 	const red = [];
 	for (let y = 0; y < info.height; y++) {
 		for (let x = 0; x < info.width; x++) {
@@ -55,13 +59,14 @@ async function locateView(pngBase64, state, scale) {
 	// Start from the window's layout (Studio fills the screen; its ribbon is about 180 pt tall), keep
 	// only red pixels near where each target should be, and refine: other red on screen (Studio's
 	// Stop button, the window's close button) is far from every target
-	let origin = [0, 180];
+	let origin = seed ?? [0, 180];
 	let sums = [];
 	for (let round = 0; round < 4; round++) {
 		sums = on.map(() => [0, 0, 0]);
 		for (const [x, y] of red) {
 			on.forEach(([, t], k) => {
-				if (Math.hypot(x - origin[0] - t.x, y - origin[1] - t.y) < 90) {
+				// Wide at first without a seed (the panels differ by platform and layout), then tight
+				if (Math.hypot(x - origin[0] - t.x, y - origin[1] - t.y) < (round === 0 && !seed ? 250 : 90)) {
 					sums[k][0] += x;
 					sums[k][1] += y;
 					sums[k][2]++;
@@ -80,7 +85,6 @@ async function locateView(pngBase64, state, scale) {
 	return origin;
 }
 
-const vpPerPointGuess = (st) => (st.vp.w > 2560 ? 2 : 1);
 const round = (n, d = 2) => Math.round(n * (10 ** d)) / (10 ** d);
 const wrap = (deg) => ((((deg + 180) % 360) + 360) % 360) - 180;
 
@@ -90,7 +94,9 @@ if (studioRunning()) {
 }
 
 // Logical screen size (points), to relate screenshot pixels and the game's viewport units
-const [screenW, screenH] = execFileSync('osascript', ['-l', 'JavaScript', '-e', 'ObjC.import("AppKit"); const f = $.NSScreen.mainScreen.frame; `${f.size.width},${f.size.height}`'], {encoding: 'utf8'}).trim().split(',').map(Number);
+const [screenW, screenH] = process.platform === 'win32'
+	? [await screen.width(), await screen.height()]
+	: execFileSync('osascript', ['-l', 'JavaScript', '-e', 'ObjC.import("AppKit"); const f = $.NSScreen.mainScreen.frame; `${f.size.width},${f.size.height}`'], {encoding: 'utf8'}).trim().split(',').map(Number);
 
 const client = new Client({name: 'fps-probes', version: '1'});
 await client.connect(new StdioClientTransport({command: process.execPath, args: [server], env: {...process.env, COMPUTER_USE_MCP_MEMORY_DIR: join(out, 'memory')}}));
@@ -134,15 +140,18 @@ try {
 	let state = await game.settled();
 	// Where the game's view is on screen, independently of the server: the red targets' pixels in the
 	// first screenshot, lined up with where the game says they are
-	const viewOrigin = await locateView(shot.r.content.find((c) => c.type === 'image').data, state, scale);
+	// Roblox's viewport is in points on macOS, in physical pixels on a scaled Windows display
+	const vpPerPoint = state.vp.w > screenW ? pixelRatio(screenW) : 1;
+	// The mouse is captured, so the cursor sits at the view's centre: a first guess at its origin
+	const cursor = JSON.parse((await call({action: 'get_cursor_position'})).r.content.find((c) => c.type === 'text').text);
+	const seed = [(cursor.x * scale) - (state.vp.w / 2 / vpPerPoint), (cursor.y * scale) - (state.vp.h / 2 / vpPerPoint)];
+	const viewOrigin = await locateView(shot.r.content.find((c) => c.type === 'image').data, state, scale, vpPerPoint, seed);
 	// Roblox's viewport may be in points or in physical pixels
-	const vpPerPoint = state.vp.w > screenW ? 2 : 1;
 	results.scale = {
 		screenshot: dims, points_per_screenshot_px: round(scale, 3), viewport: state.vp, viewport_units_per_point: vpPerPoint,
 	};
 
 	// ---- shot: where is the cursor marker drawn, against the game view's centre
-	const cursor = JSON.parse((await call({action: 'get_cursor_position'})).r.content.find((c) => c.type === 'text').text);
 	// The screenshot marks the cursor; the game's crosshair is the centre of its view, which needn't be the same place
 	results.shot = {
 		ms: round(shot.ms, 0),
@@ -181,7 +190,7 @@ try {
 		const st = await game.settled();
 		const fovV = 70;
 		const focal = (st.vp.h / 2) / Math.tan((fovV / 2) * Math.PI / 180);
-		results.deg_per_screenshot_px_at_centre = round(Math.atan(scale * vpPerPointGuess(st) / focal) * 180 / Math.PI, 4);
+		results.deg_per_screenshot_px_at_centre = round(Math.atan(scale * vpPerPoint / focal) * 180 / Math.PI, 4);
 		results.deg_per_mouse_move_relative_px = round(degPerCount * scale, 4);
 	}
 

@@ -1,4 +1,4 @@
-# First-person benchmark (Roblox Studio, macOS)
+# First-person benchmark (Roblox Studio, macOS and Windows)
 
 Can an agent aim and shoot in a first-person game through this server? This bench answers it in a
 Roblox play test it builds itself, and checks results with the game's own log, never with what the
@@ -9,7 +9,8 @@ model says.
   sees (camera yaw and pitch, the mouse deltas it received, where each target is in the view,
   each click and what it hit) to Studio's Output, which Studio also writes to its log file.
 - `studio.mjs` opens the place in Studio (`-task EditFile -localPlaceFile`), fills the screen
-  with the window, starts the play test from the Test menu, and clicks into the view so Roblox
+  with the window (on Windows through `studio-win.ps1`, which refuses keys and clicks unless Studio
+  is the foreground window and nothing else covers the point), starts the play test from the Test menu, and clicks into the view so Roblox
   captures the mouse. It then absorbs the one camera jump that capture causes and turns back to the
   starting view, so every run starts the same.
 - `probes.mjs` drives the real MCP server with no model: how much of a relative move arrives, how
@@ -49,6 +50,23 @@ checks and fires. The targets stand still; a moving target would widen the gap, 
 needs a screenshot round trip (seconds) per correction while `aim` corrects locally in about a
 quarter of a second.
 
+### Windows probes (no model)
+
+2026-12-20, a Windows 11 laptop (2560×1600 at 150%, "Enhance pointer precision" on), Roblox Studio,
+same before and after builds.
+
+| | Before | After |
+|---|---|---|
+| Mouse deltas the game received | 1.5× for a 25-count move, 1.01× for 492 (pointer acceleration) | same |
+| Long turn (1,845 counts) out and back | 1,859 out, 1,859 back, 0° off | same |
+| One move at a target whose position is exactly known | 0/2 hit: overshoots 5× and 19× | with `aim`: 2/2 hit, 2 moves each, 0.6–1.4 s a call |
+| Clicks registered (`left_click`, `run_sequence`) | 10/10, 10/10 | 10/10, 10/10 |
+| Cursor marker in the screenshot | at the game's crosshair (Roblox keeps the cursor there) | same |
+
+With pointer acceleration on, Roblox reads the accelerated cursor motion, so how far a move turns
+depends on how fast it is sent. `aim` learns the gain from what the screen shows, so it isn't thrown
+off. The job with the model hasn't been run on Windows yet.
+
 ## What it found, and what changed
 
 - **The turn per pixel was far too big.** `mouse_move_relative` sends screenshot pixels × the display
@@ -80,10 +98,11 @@ quarter of a second.
 
 ## Running it
 
-Needs macOS, Roblox Studio installed and signed in (the first launch may ask to sign in, and macOS
+Needs macOS or Windows, Roblox Studio installed and signed in (the first launch may ask to sign in, and macOS
 may ask to let Studio find devices on the local network: allow it, the play test runs a local client
 and server), the Claude Code CLI for `job.mjs`, and Accessibility and Screen Recording permission for
-the terminal. It takes over the screen and won't start while Studio is open, since it kills Studio
+the terminal on macOS. On Windows it must run in the signed-in desktop session (not over SSH's
+session 0), with nothing else covering Studio. It takes over the screen and won't start while Studio is open, since it kills Studio
 between runs.
 
 ```sh
@@ -95,5 +114,5 @@ node bench/fps/job.mjs --reps 2 --label after [--server dist/main.js] [--model c
 To compare against another build, copy its `dist` inside the repo (so its packages resolve) and pass
 `--server path/to/main.js`.
 
-Not covered yet: moving targets, the Roblox player (not Studio), and Windows (where `aim` uses the
-same helper calls, so the same code path, but hasn't been run).
+Not covered yet: moving targets, the Roblox player (not Studio), and the job with the model on
+Windows.

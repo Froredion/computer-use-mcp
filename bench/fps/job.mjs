@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /* eslint-disable camelcase */
-// First-person job with the model in the loop (macOS): a Roblox Studio play test, locked in first
+// First-person job with the model in the loop (macOS and Windows): a Roblox Studio play test, locked in first
 // person, with three red targets around the player (one starts off screen). Claude, through this
 // server alone (`claude -p`, no other tools), must shoot all three. The check is the game's own log:
 // which targets a click actually hit, not what the model says.
@@ -124,7 +124,14 @@ async function runOne(rep) {
 const records = [];
 for (let rep = 1; rep <= reps; rep++) {
 	// eslint-disable-next-line no-await-in-loop
-	records.push(await runOne(rep));
+	const record = await runOne(rep);
+	// A signed-out CLI never reaches the model: stop rather than record it as a failed run
+	if (record.tool_calls === 0 && /authenticat|log ?in/i.test(record.answer)) {
+		console.error(`Stopped: claude could not sign in (${record.answer.slice(0, 120)})`);
+		process.exit(2);
+	}
+
+	records.push(record);
 }
 
 const avg = (k) => Math.round((records.reduce((s, r) => s + (r[k] ?? 0), 0) / records.length) * 100) / 100;
