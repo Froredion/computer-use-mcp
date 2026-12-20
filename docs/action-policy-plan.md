@@ -95,7 +95,7 @@ fall over time. Share learned policies through fleet memory once that is safe.
 - 2026-12-18: hindsight labeller (`policy/label_subgoals.py`, text only, `claude-opus-5-5`), the evaluation with
   escalation thresholds (`policy/evaluate.py`) and the text scorer's training (`policy/train_text_scorer.py`)
   built and checked end to end on synthetic data. The text scorer takes 6–17 ms per step on CPU. Everything
-  now waits on recorded sessions; the labeller also needs API credentials (Infisical was unreachable).
+  now waits on recorded sessions; the labeller also needs API credentials.
 - 2026-12-19: phase 5 started. `run_subgoal` (`src/utils/subgoal.ts`) takes `[{target, value?}]`, grounds each target among
   the window's labelled controls with a swappable scorer (text matching for now), sets it by role (text field, dropdown,
   radio group, checkbox, button), reads it back, and hands back to Claude on no match, a close second, a risky button

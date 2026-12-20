@@ -10,7 +10,7 @@ here runs inside the MCP server.
   action mapped to a candidate and how well it was verified (`strong`, `weak`, `none`, `failed`):
 
   ```sh
-  python3 policy/build_dataset.py /Volumes/KINGSTON/datasets/cu-traces examples.jsonl --test-app "Roblox Studio"
+  python3 policy/build_dataset.py TRACE_DIR examples.jsonl --test-app "Roblox Studio"
   ```
 
 - `label_subgoals.py` (`cu_policy/label.py`): hindsight labelling. Sends each episode to Claude
