@@ -8,7 +8,7 @@ measures where the time goes, so a faster executor (saved workflows, the small a
 ```sh
 npm run build
 node bench/work/run.mjs [--reps 3] [--only A1] [--model claude-sonnet-5-5] [--conditions cold,warm] \
-    [--trace-dir /Volumes/KINGSTON/datasets/cu-traces] [--out DIR]
+    [--trace-dir TRACE_DIR] [--out DIR]
 ```
 
 Each run is a fresh headless Claude Code session (`claude -p`) with only this server connected,
@@ -78,3 +78,19 @@ Making one costs two tree reads, about 0.3–0.5 s per action (Numbers: a click 
 to about 540 ms). Seeing them changed nothing measurable: A2 is the same as run 8, and A1's spread
 comes from Claude struggling with Numbers' date cells, which the reports don't help with (its table
 cells aren't in the accessibility tree). So they are off unless `COMPUTER_USE_MCP_CHANGES=1`.
+
+### Official computer use (Claude desktop app)
+
+`desktop.mjs` types the same prompt into a new chat in the Claude desktop app (19.39161.4, Sonnet 5.5
+Medium, computer use on Full control, permission mode Auto) and times it until the reply ends.
+Each chat asks for app access (and sometimes "take full control") before working; that wait is
+recorded as `waiting_s` and taken out. The app shows no tokens or cost. 2026-12-20, A1-ledger:
+
+| Run | Score | Work time | Waiting for approval |
+| --- | --- | --- | --- |
+| 1 | 13/13 | 253 s | 434 s |
+| 2 | 13/13 | 115 s | 602 s |
+| 3 | 13/13 | 103 s | 369 s |
+
+Mean 157 s (median 115 s), against 79 s (plain) and 64 s (cold) with this server. A2 can't run there:
+the app gives computer use view-only access to browsers and does web work in its own browser.
