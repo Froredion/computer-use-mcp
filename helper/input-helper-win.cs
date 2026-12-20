@@ -4,8 +4,10 @@
 // JSON lines over stdin/stdout like perception-helper.exe, built by `npm run build` with the C#
 // compiler that ships with Windows (C# 5).
 //
-//   {"id", "cmd": "play", "events": [...], "end": ms}
+//   {"id", "cmd": "play", "events": [...], "end": ms, "keep"?: Bool}
 //       -> {"actual", "sent", "maxDrift", "avgDrift", "released": [...], "locked": Bool}
+//       keep: leave keys pressed at the end down (a game loop holds a key across calls and releases
+//       it itself, or with "release" if it fails); buttons are still released
 //   {"id", "cmd": "release", "keys": [[vk, scan, ext], ...], "buttons": ["left", ...]}
 //       releases those the system still reports as down -> {"released": [...]}
 //   {"id", "cmd": "pos"} -> {"x", "y"}  (logical)
@@ -200,13 +202,13 @@ static class Player {
 			return new Dictionary<string, object> { { "released", released } };
 		}
 
-		if (cmd == "play") return Play((ArrayList)req["events"], Num(req["end"]));
+		if (cmd == "play") return Play((ArrayList)req["events"], Num(req["end"]), req.ContainsKey("keep") && req["keep"] is bool && (bool)req["keep"]);
 		throw new ArgumentException("unknown command " + cmd);
 	}
 
 	class Seg { public double X0, Y0; public bool Locked; }
 
-	static Dictionary<string, object> Play(ArrayList events, double end) {
+	static Dictionary<string, object> Play(ArrayList events, double end, bool keep) {
 		var heldKeys = new List<int[]>();     // [vk, scan, ext]
 		var heldButtons = new List<string>();
 		var segs = new Dictionary<int, Seg>();
@@ -334,7 +336,7 @@ static class Player {
 
 			WaitUntil(t0 + end);
 		} finally {
-			for (int i = heldKeys.Count - 1; i >= 0; i--) {
+			for (int i = keep ? -1 : heldKeys.Count - 1; i >= 0; i--) {
 				try {
 					Input.Key(heldKeys[i][0], heldKeys[i][1], heldKeys[i][2] != 0, false);
 					released.Add(heldKeys[i][0]);

@@ -24,6 +24,11 @@
 //                                   box of that substring as {mx, my, mw, mh}
 //   thumb {x, y, w, h, maxw, rgb?}  grey thumbnail for change detection: {"w", "h", "gray": base64}; with rgb: true, {"w", "h", "rgb"} (3 bytes a pixel)
 //   pixel {x, y}                    {"hex": "#rrggbb"} in sRGB
+//   input {ops}                     post input events in order, from this long-lived process (no
+//                                   process start per call, so a game loop can steer every frame):
+//                                   ["rel", dx, dy] relative mouse motion, carried only in the delta
+//                                   fields at the cursor's position (what a game holding the mouse
+//                                   reads); ["key", keycode, down]; ["sleep", ms] -> {"sent": N}
 //
 // Any request may carry "exclude": pid, the overlay helper's process: screen captures (ocr, ocrfind,
 // thumb, pixel) then leave that process's windows out, so the overlay is never read as screen content.
@@ -545,6 +550,36 @@ func ocr(_ req: [String: Any], query: String?) throws -> [String: Any] {
 	return ["lines": lines, "ms_capture": t1 - t0, "ms_ocr": t2 - t1]
 }
 
+// MARK: - Input
+
+func input(_ req: [String: Any]) throws -> [String: Any] {
+	guard let ops = req["ops"] as? [[Any]] else { throw HelperError(code: "bad_request", message: "ops required") }
+	var sent = 0
+	for op in ops {
+		guard let kind = op.first as? String else { continue }
+		let num = { (i: Int) -> Int in i < op.count ? ((op[i] as? NSNumber)?.intValue ?? 0) : 0 }
+		switch kind {
+		case "rel":
+			let at = CGEvent(source: nil)?.location ?? .zero
+			guard let e = CGEvent(mouseEventSource: nil, mouseType: .mouseMoved, mouseCursorPosition: at, mouseButton: .left) else { continue }
+			e.setIntegerValueField(.mouseEventDeltaX, value: Int64(num(1)))
+			e.setIntegerValueField(.mouseEventDeltaY, value: Int64(num(2)))
+			e.post(tap: .cghidEventTap)
+			sent += 1
+		case "key":
+			let down = op.count > 2 ? ((op[2] as? Bool) ?? ((op[2] as? NSNumber)?.boolValue ?? false)) : false
+			guard let e = CGEvent(keyboardEventSource: nil, virtualKey: CGKeyCode(num(1)), keyDown: down) else { continue }
+			e.post(tap: .cghidEventTap)
+			sent += 1
+		case "sleep":
+			Thread.sleep(forTimeInterval: Double(num(1)) / 1000)
+		default:
+			throw HelperError(code: "bad_request", message: "Unknown input op \(kind)")
+		}
+	}
+	return ["sent": sent]
+}
+
 // MARK: - Main loop
 
 func handle(_ req: [String: Any]) throws -> [String: Any] {
@@ -560,6 +595,7 @@ func handle(_ req: [String: Any]) throws -> [String: Any] {
 	case "ocrfind": return try ocr(req, query: req["text"] as? String)
 	case "thumb": return try thumb(req)
 	case "pixel": return try pixel(req)
+	case "input": return try input(req)
 	case "matchapp":
 		// For the unit tests: which of `apps` ([[name, bundle, executable]]) `text` names
 		let apps = (req["apps"] as? [[Any]] ?? []).map { a in (a.count > 0 ? a[0] as? String : nil, a.count > 1 ? a[1] as? String : nil, a.count > 2 ? a[2] as? String : nil) }

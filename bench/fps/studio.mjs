@@ -244,10 +244,11 @@ export class Game {
 
 /**
  * Open a fresh copy of the place in Studio and start a play test. Resolves once the place's script
- * reports ready. Studio must not be running already (the bench kills it afterwards).
+ * reports ready. Studio must not be running already (the bench kills it afterwards). `write` writes
+ * the place (default: this bench's); its LocalScript must print the same "ready" and "state" lines.
  */
-export async function startGame(placePath, {timeoutMs = 180_000} = {}) {
-	writePlace(placePath);
+export async function startGame(placePath, {timeoutMs = 180_000, write = writePlace} = {}) {
+	write(placePath);
 	const since = Date.now() - 1000;
 	// `open -a RobloxStudio file` only starts Studio; these arguments open the file
 	if (windows) {

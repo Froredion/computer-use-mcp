@@ -144,9 +144,9 @@ type PlayResult = {actual: number; sent: number; maxDrift: number; avgDrift: num
  * Play encoded events. The player releases what it holds when it finishes or throws; if it dies or
  * times out, a fresh one releases any of `keys` and `buttons` Windows still reports as down.
  */
-export async function playWinEvents(events: WinEvent[], endMs: number, keys: WinKey[] = [], buttons: string[] = []): Promise<PlayResult> {
+export async function playWinEvents(events: WinEvent[], endMs: number, keys: WinKey[] = [], buttons: string[] = [], keep = false): Promise<PlayResult> {
 	try {
-		return await call<PlayResult>('play', {events, end: endMs}, endMs + 15_000);
+		return await call<PlayResult>('play', {events, end: endMs, ...(keep ? {keep: true} : {})}, endMs + 15_000);
 	} catch (error) {
 		await call('release', {keys, buttons}, 5000).catch(() => undefined);
 		throw error;

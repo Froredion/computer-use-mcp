@@ -9,6 +9,7 @@ import {
 	Key,
 } from '@nut-tree-fork/nut-js';
 import {execFileSync} from 'node:child_process';
+import {appendFileSync} from 'node:fs';
 import sharp from 'sharp';
 import {toKeys} from '../utils/xdotoolStringToKeys.js';
 import {jsonResult} from '../utils/response.js';
@@ -45,6 +46,9 @@ import {changesOn, describeChanges, type Snapshot} from '../utils/axDiff.js';
 import {toScreenshotBox} from '../utils/perception.js';
 import {overlay, overlaySettings} from '../utils/overlay.js';
 import {Presenter} from '../utils/presenter.js';
+import {configuredDetector, type Detection, type Detector} from '../utils/detector.js';
+import {walkTo, reacquire} from '../utils/walk.js';
+import {gameKey, turn} from '../utils/gameInput.js';
 import {
 	demoPaceMs, defaultHoldMs, maxHoldMs, maxPaceMs, narrate, outcomeCaption, paceSettings, plainError, type PaceSettings,
 } from '../utils/narration.js';
@@ -144,7 +148,14 @@ const ActionEnum = z.enum([
 	'app_script',
 	'run_script',
 	'run_subgoal',
+	'detect',
+	'walk_to',
 ]);
+
+/** A local object detector is configured (COMPUTER_USE_MCP_DETECTOR): detect and walk_to are offered. */
+export function detectorOn(): boolean {
+	return Boolean(process.env.COMPUTER_USE_MCP_DETECTOR);
+}
 
 const perceptionActions = new Set(['ui_tree', 'find', 'click_text', 'wait_for', 'pixel', 'focus_app']);
 
@@ -169,7 +180,11 @@ const actionDescription = `The action:
 * app_script (text: the script; language: applescript, jxa or powershell, default for the platform): run it and return its output (unless the server turns it off)
 * run_script: a whole job in one call (see script). run_sequence: timed, simultaneous input (see sequence)
 * run_subgoal (subgoals: [{target, value?}], app optional): fill and press labelled controls by their labels, without coordinates or screenshots: a text field gets value typed, a dropdown or radio group gets the option named value, a checkbox gets true/false, a button or link (no value) is pressed. Each control is read back to check it. Stops at the first one it isn't sure of (no match, two matches, risky button like Delete/Send/Pay unless risky_ok, value didn't stick) and returns the candidates and the window's outline, so you can do that step yourself and carry on. text: wait for this text after the last subgoal
-ui_tree, find, click_text, wait_for, pixel and focus_app work on macOS and Windows.`;
+ui_tree, find, click_text, wait_for, pixel and focus_app work on macOS and Windows.${detectorOn()
+	? `
+* detect: what the game shows, as text: each object the local detector knows (class, box, centre, rough distance), in milliseconds, no screenshot
+* walk_to (text: a class, e.g. "package"; coordinate: which one, else the nearest; distance: stop this close, default 5; press: a key to press on arrival, e.g. "e"; timeout s, default 30): walks a first-person character there by itself, steering by the detector every frame (turns to it, holds forward, steps around obstacles, follows it if it moves) and returns when it arrives or can't. One call instead of many screenshots and turns`
+	: ''}`;
 
 const sequenceDescription = `For run_sequence, when input must be timed or simultaneous (walk while turning a camera, hold keys for exact times, a combo held during a drag): {"tracks": [[step, ...], ...]}. Tracks start together at t=0; a track's steps run in order. Steps: key, key_down, key_up, hold_key (text, duration), type (text), click (button?, coordinate?, count?), mouse_down / mouse_up (button?, coordinate?), mouse_move (coordinate, duration?), mouse_move_relative (offset, duration?), drag (button?, start_coordinate?, coordinate, duration?), scroll (text "down:600", coordinate?, duration?), wait (duration). Seconds and screenshot pixels; max 60 s; held keys and buttons are released at the end.
 Example, walk 2 s while turning, then jump: {"tracks": [[{"action": "hold_key", "text": "w", "duration": 2}, {"action": "key", "text": "space"}], [{"action": "mouse_down", "button": "right", "coordinate": [700, 400]}, {"action": "mouse_move_relative", "offset": [300, 0], "duration": 1.5}, {"action": "mouse_up", "button": "right"}]]}`;
@@ -281,6 +296,8 @@ export function registerComputer(server: McpServer, memory = new MemoryStore(), 
 					region: z.array(z.number()).length(4).optional().describe('[x, y, width, height]; default the whole screen'),
 				}).strict().optional().describe('For wait_for: wait until pixels change'),
 				timeout: z.number().positive().max(120).optional().describe('For wait_for and app_script: seconds (default 10; app_script 30)'),
+				distance: z.number().positive().max(100).optional().describe('For walk_to: stop this close (game units, default 5)'),
+				press: z.string().optional().describe('For walk_to: a key to press on arrival, e.g. "e" to interact'),
 				language: z.enum(['applescript', 'jxa', 'powershell']).optional().describe('For app_script'),
 				show: z.boolean().optional().describe('Draw this call on screen for people watching (agent cursor, clicks, keys, captions); ~0.2 s per mouse action. Off unless asked'),
 				real_mouse_glide: z.boolean().optional().describe('Move the real pointer smoothly instead of jumping'),
@@ -405,6 +422,8 @@ type ActionArgs = {
 	timeout?: number | undefined;
 	language?: ScriptLanguage | undefined;
 	any?: string[] | undefined;
+	distance?: number | undefined;
+	press?: string | undefined;
 };
 
 /**
@@ -467,11 +486,77 @@ let aimView: {x: number; y: number; w: number; h: number} | undefined;
 let gameCamera = false;
 const absolutePointerActions = new Set<string>(['mouse_move', 'left_click', 'right_click', 'middle_click', 'double_click', 'triple_click', 'left_click_drag', 'right_click_drag', 'middle_click_drag', 'left_mouse_down', 'left_mouse_up', 'click_text', 'scroll']);
 
+/** Mouse counts per view point as walk_to last measured it, so the next walk starts with it. */
+let walkGain: number | undefined;
+const sleepMs = async (ms: number) => new Promise<void>((resolve) => {
+	setTimeout(resolve, ms);
+});
+
+async function requireDetector(): Promise<Detector> {
+	const det = await configuredDetector();
+	if (!det) {
+		throw new Error('No detector configured: set COMPUTER_USE_MCP_DETECTOR to a .onnx model (with its .json beside it)');
+	}
+
+	return det;
+}
+
+/** Run the detector on a region of the screen (logical points); boxes come back in the region's points. */
+async function detectIn(det: Detector, region: {x: number; y: number; w: number; h: number}, threshold = 0.35): Promise<{dets: Detection[]; ms: number}> {
+	// The model's input width is enough: more pixels only cost capture time
+	const maxw = Math.min(Math.round(region.w * 2), det.info.input[1]);
+	const t = await helperCall<{w: number; h: number; rgb: string}>('thumb', {...region, maxw, rgb: true});
+	const t0 = performance.now();
+	const found = await det.detect({w: t.w, h: t.h, data: new Uint8Array(Buffer.from(t.rgb, 'base64'))}, {threshold});
+	const k = region.w / t.w;
+	return {
+		dets: found.map((d) => ({
+			...d, x: d.x * k, y: d.y * k, w: d.w * k, h: d.h * k,
+		})),
+		ms: performance.now() - t0,
+	};
+}
+
+/** The game's view (logical points): known from an earlier aim or walk, else found by turning a little. */
+async function ensureGameView(space: ScreenSpace): Promise<{x: number; y: number; w: number; h: number}> {
+	if (aimView) {
+		return aimView;
+	}
+
+	const deps = {
+		async grab(rect: {x: number; y: number; w: number; h: number}) {
+			const t = await helperCall<{w: number; h: number; rgb: string}>('thumb', {...rect, maxw: rect.w, rgb: true});
+			return {
+				w: t.w, h: t.h, data: new Uint8Array(Buffer.from(t.rgb, 'base64')), c: 3,
+			};
+		},
+		async move(dx: number, dy: number) {
+			await moveRelative(dx, dy, {fast: true});
+		},
+		sleep: sleepMs,
+		async grabScreen() {
+			const t = await helperCall<{w: number; h: number; gray: string}>('thumb', {
+				x: 0, y: 0, w: space.width, h: space.height, maxw: 640,
+			});
+			return {
+				w: t.w, h: t.h, data: new Uint8Array(Buffer.from(t.gray, 'base64')), scale: t.w / space.width,
+			};
+		},
+	};
+	const screenSize = {width: space.width, height: space.height};
+	aimView = await findView(deps, screenSize) ?? await findView(deps, screenSize, 200);
+	if (!aimView) {
+		throw new Error('Could not find the game view (turning the camera changed nothing on screen). Is the game focused with the mouse captured?');
+	}
+
+	return aimView;
+}
+
 /** One action, as a single tool call or a run_script step. Coordinates are screenshot pixels. */
 async function performAction(args: ActionArgs, space: ScreenSpace, show: Presenter): Promise<CallToolResult> {
 	const {
 		action, coordinate, text, start_coordinate: startCoordinate, offset, duration, sequence,
-		app, window, role, index, button, gone, change, timeout, language, any,
+		app, window, role, index, button, gone, change, timeout, language, any, distance, press,
 	} = args;
 	const {scale} = space;
 
@@ -707,6 +792,98 @@ async function performAction(args: ActionArgs, space: ScreenSpace, show: Present
 			gameCamera = true;
 			await moveRelative(Math.round(offset[0] * scale), Math.round(offset[1] * scale));
 			return jsonResult({ok: true});
+		}
+
+		case 'detect': {
+			const det = await requireDetector();
+			assertPerceptionSupported();
+			// The game's view if aim or walk_to found it, else the whole screen (distances are then rougher)
+			const region = aimView ?? {
+				x: 0, y: 0, w: space.width, h: space.height,
+			};
+			const t0 = performance.now();
+			const {dets, ms} = await detectIn(det, region);
+			const toShot = (v: number) => Math.round(v / scale);
+			return jsonResult({
+				region: aimView ? 'game view' : 'whole screen',
+				objects: dets.map((d) => ({
+					class: d.cls,
+					score: Math.round(d.score * 100) / 100,
+					box: [toShot(region.x + d.x), toShot(region.y + d.y), toShot(d.w), toShot(d.h)],
+					centre: [toShot(region.x + d.x + (d.w / 2)), toShot(region.y + d.y + (d.h / 2))],
+					...(det.distance(d, region.h) === undefined ? {} : {distance: Math.round(det.distance(d, region.h)! * 10) / 10}),
+				})),
+				ms: {detect: Math.round(ms), total: Math.round(performance.now() - t0)},
+			});
+		}
+
+		case 'walk_to': {
+			const det = await requireDetector();
+			if (!text) {
+				throw new Error(`text required for walk_to: what to walk to, one of ${det.info.classes.join(', ')}`);
+			}
+
+			if (!det.info.classes.includes(text)) {
+				throw new Error(`The detector doesn't know "${text}"; it knows ${det.info.classes.join(', ')}`);
+			}
+
+			assertPerceptionSupported();
+			gameCamera = true;
+			// A game that has just captured the mouse turns once on its first event (see aim): send it now
+			await moveRelative(0, 0, {fast: true});
+			await sleepMs(120);
+			const view = await ensureGameView(space);
+			const near = scaledCoordinate ? {x: scaledCoordinate[0] - view.x, y: scaledCoordinate[1] - view.y} : undefined;
+			// COMPUTER_USE_MCP_WALK_TRACE=file.jsonl: every frame the loop saw, for debugging a walk
+			const traceFile = process.env.COMPUTER_USE_MCP_WALK_TRACE;
+			const walkId = Date.now();
+			const r = await walkTo({
+				// Down to 0.3, to follow a far target through frames where it scores low; a new target is only
+				// chosen at 0.5 and up (a game's own pointer or crosshair can look a little like something)
+				look: async () => (await detectIn(det, view, 0.3)).dets,
+				trace: traceFile ? (f) => {
+					appendFileSync(traceFile, `${JSON.stringify({walk: walkId, cls: text, ...f})}\n`);
+				} : undefined,
+				distance: (d) => det.distance(d, view.h),
+				turn,
+				key: gameKey,
+				sleep: sleepMs,
+				now: () => performance.now(),
+			}, {
+				cls: text, view: {w: view.w, h: view.h}, near, stopAt: distance ?? 5, gain: walkGain, timeoutMs: (timeout ?? 30) * 1000, pickScore: 0.5,
+			});
+			if (r.gain !== undefined) {
+				walkGain = r.gain;
+			}
+
+			if (!r.ok && (r.reason ?? '').includes('measure how far')) {
+				walkGain = undefined;
+			}
+
+			// On arrival, press the key (to interact) and say whether the object is still there after
+			let pressed: Record<string, unknown> | undefined;
+			if (r.ok && press && r.box) {
+				await gameKey(press, true);
+				await sleepMs(60);
+				await gameKey(press, false);
+				await sleepMs(350);
+				const after = (await detectIn(det, view)).dets;
+				const still = reacquire(after, text, r.box);
+				pressed = {key: press, [`${text}_still_there`]: Boolean(still)};
+			}
+
+			const toShot = (v: number) => Math.round(v / scale);
+			return jsonResult({
+				ok: r.ok,
+				...(r.reason ? {error: r.reason} : {}),
+				...(r.distance === undefined ? {} : {distance: r.distance}),
+				...(r.box ? {box: [toShot(view.x + r.box.x), toShot(view.y + r.box.y), toShot(r.box.w), toShot(r.box.h)]} : {}),
+				...(pressed ? {pressed} : {}),
+				seconds: Math.round(r.ms / 100) / 10,
+				frames: r.frames,
+				...(r.sidesteps ? {sidesteps: r.sidesteps} : {}),
+				...(r.searched_turns ? {searched_turns: r.searched_turns} : {}),
+			});
 		}
 
 		case 'aim': {

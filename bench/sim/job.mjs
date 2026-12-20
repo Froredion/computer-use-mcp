@@ -1,0 +1,150 @@
+#!/usr/bin/env node
+/* eslint-disable camelcase */
+// First-person simulation job with the model in the loop (macOS): a Roblox Studio play test in a
+// village with cardboard packages lying around, people walking about, wooden crates and red things
+// as decoys, and a DROP-OFF counter. Claude, through this server alone (`claude -p`), must pick up
+// three packages (walk up to one, press E) and deliver them at the counter (walk up, press E). The
+// check is the game's own log: packages delivered, not what the model says.
+//
+// Run it with and without the detector to compare (without, walk_to and detect aren't offered):
+//   npm run build
+//   COMPUTER_USE_MCP_DETECTOR=model.onnx node bench/sim/job.mjs --label detector --reps 3
+//   node bench/sim/job.mjs --label screenshots --reps 3
+import {appendFileSync, mkdirSync, writeFileSync} from 'node:fs';
+import {spawn} from 'node:child_process';
+import {join, resolve} from 'node:path';
+import {fileURLToPath} from 'node:url';
+import {resolveClaude} from '../real/jobs.mjs';
+import {quitStudio, startGame, studioRunning} from '../fps/studio.mjs';
+import {writePlace} from './place.mjs';
+
+const root = resolve(fileURLToPath(new URL('../..', import.meta.url)));
+const arg = (name, fallback) => {
+	const i = process.argv.indexOf(`--${name}`);
+	return i >= 0 ? process.argv[i + 1] : fallback;
+};
+
+const reps = Number(arg('reps', '2'));
+const model = arg('model', 'claude-sonnet-5-5');
+const server = resolve(arg('server', join(root, 'dist', 'main.js')));
+const label = arg('label', 'run');
+const outDir = resolve(arg('out', join('/tmp', 'cu-sim-job')));
+const timeoutS = Number(arg('timeout', '600'));
+const firstSeed = Number(arg('seed', '201'));
+const budget = arg('budget', '4');
+mkdirSync(outDir, {recursive: true});
+const resultsPath = join(outDir, 'results.jsonl');
+
+const prompt = 'Roblox Studio is running a first-person play test (the mouse turns the camera; W/A/S/D walk). Cardboard packages are lying around the village. Pick up 3 of them (walk up to a package and press E when the "Pick up" prompt shows) and deliver them at the DROP-OFF counter (walk up to it and press E when "Drop off" shows). Wooden crates are not packages. Tell me "done" once all 3 are delivered. Only work in the play test: don\'t stop it, don\'t use Studio\'s menus or other windows.';
+
+const claude = resolveClaude();
+if (!claude) {
+	console.error('Needs the Claude Code CLI (`claude`), signed in.');
+	process.exit(2);
+}
+
+if (studioRunning()) {
+	console.error('Not starting: Roblox Studio is already running. The job opens and kills Studio itself.');
+	process.exit(2);
+}
+
+async function runOne(rep) {
+	const seed = firstSeed + rep - 1;
+	const runDir = join(outDir, `${label}-${rep}-${Date.now()}`);
+	mkdirSync(join(runDir, 'work'), {recursive: true});
+	const game = await startGame(join(runDir, 'sim.rbxlx'), {write: (p) => writePlace(p, {mode: 'play', seed})});
+	const env = {COMPUTER_USE_MCP_MEMORY_DIR: join(runDir, 'memory')};
+	if (process.env.COMPUTER_USE_MCP_DETECTOR) {
+		env.COMPUTER_USE_MCP_DETECTOR = process.env.COMPUTER_USE_MCP_DETECTOR;
+	}
+
+	const mcpConfig = join(runDir, 'mcp.json');
+	writeFileSync(mcpConfig, JSON.stringify({mcpServers: {cu: {command: process.execPath, args: [server], env}}}));
+	const t0 = Date.now();
+	const child = spawn(claude.command, [
+		...claude.prefix,
+		'-p',
+		prompt,
+		'--model',
+		model,
+		'--mcp-config',
+		mcpConfig,
+		'--strict-mcp-config',
+		'--tools',
+		'',
+		'--allowedTools',
+		'mcp__cu__computer',
+		'mcp__cu__memory',
+		'--setting-sources',
+		'project',
+		'--no-session-persistence',
+		'--output-format',
+		'stream-json',
+		'--verbose',
+		'--max-budget-usd',
+		budget,
+	], {cwd: join(runDir, 'work'), stdio: ['ignore', 'pipe', 'pipe']});
+	let out = '';
+	child.stdout.on('data', (d) => {
+		out += d;
+	});
+	const timer = setTimeout(() => child.kill('SIGTERM'), timeoutS * 1000);
+	await new Promise((r) => {
+		child.on('close', r);
+	});
+	clearTimeout(timer);
+	const wallMs = Date.now() - t0;
+	const st = await game.settled();
+	const pickups = game.poll().filter((r) => r.kind === 'pickup').length;
+	quitStudio();
+
+	const events = out.split('\n').filter(Boolean).flatMap((l) => {
+		try {
+			return [JSON.parse(l)];
+		} catch {
+			return [];
+		}
+	});
+	const final = events.findLast((e) => e.type === 'result');
+	const toolUses = events.filter((e) => e.type === 'assistant').flatMap((e) => e.message?.content ?? []).filter((c) => c.type === 'tool_use');
+	const delivered = st?.delivered ?? 0;
+	const record = {
+		label,
+		rep,
+		seed,
+		pass: delivered >= 3,
+		delivered,
+		pickups,
+		wall_s: Math.round(wallMs / 100) / 10,
+		tool_calls: toolUses.length,
+		screenshots: toolUses.filter((u) => u.input?.action === 'get_screenshot').length,
+		walk_to: toolUses.filter((u) => u.input?.action === 'walk_to').length,
+		actions: toolUses.map((u) => u.input?.action ?? u.name).join(','),
+		turns: final?.num_turns,
+		cost_usd: final?.total_cost_usd,
+		answer: (typeof final?.result === 'string' ? final.result : '').slice(0, 200),
+		timed_out: wallMs >= timeoutS * 1000,
+		run_dir: runDir,
+	};
+	writeFileSync(join(runDir, 'events.jsonl'), out);
+	appendFileSync(resultsPath, `${JSON.stringify(record)}\n`);
+	console.error(`${record.pass ? 'PASS' : 'FAIL'} ${label} #${rep} (seed ${seed}): ${delivered}/3 delivered, ${pickups} picked up, ${record.wall_s} s, ${record.tool_calls} calls (${record.screenshots} screenshots, ${record.walk_to} walk_to), $${(record.cost_usd ?? 0).toFixed(3)}`);
+	return record;
+}
+
+const records = [];
+for (let rep = 1; rep <= reps; rep++) {
+	// eslint-disable-next-line no-await-in-loop
+	const record = await runOne(rep);
+	if (record.tool_calls === 0 && /authenticat|log ?in/i.test(record.answer)) {
+		console.error(`Stopped: claude could not sign in (${record.answer.slice(0, 120)})`);
+		process.exit(2);
+	}
+
+	records.push(record);
+}
+
+const avg = (k) => Math.round((records.reduce((s, r) => s + (r[k] ?? 0), 0) / records.length) * 100) / 100;
+console.log(JSON.stringify({
+	label, model, passed: `${records.filter((r) => r.pass).length}/${records.length}`, delivered: avg('delivered'), wall_s: avg('wall_s'), tool_calls: avg('tool_calls'), screenshots: avg('screenshots'), cost_usd: avg('cost_usd'), results: resultsPath,
+}, null, 2));
