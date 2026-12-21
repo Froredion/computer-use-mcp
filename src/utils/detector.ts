@@ -52,29 +52,29 @@ export class Detector {
 
 		// CoreML on macOS and DirectML on Windows run it on the GPU/NPU; CPU is the fallback for the rest
 		const providers = process.platform === 'darwin' ? ['coreml', 'cpu'] : (process.platform === 'win32' ? ['dml', 'cpu'] : ['cpu']);
-		let session: Session | undefined;
-		for (const eps of [providers, ['cpu']]) {
-			try {
-				// eslint-disable-next-line no-await-in-loop -- try the fast provider first, CPU only if it fails
-				session = await ort.InferenceSession.create(path, {executionProviders: eps, logSeverityLevel: 3}) as Session;
-				break;
-			} catch (error) {
-				if (eps.length === 1) {
-					throw error;
-				}
-			}
+		const open = async (eps: string[]) => ort.InferenceSession.create(path, {executionProviders: eps, logSeverityLevel: 3}) as Promise<Session>;
+		let session: Session;
+		let onCpu = providers.length === 1;
+		try {
+			session = await open(providers);
+		} catch {
+			session = await open(['cpu']);
+			onCpu = true;
 		}
 
 		const [h, w] = info.input;
-		return new Detector(session!, ort.Tensor as never, info, new Float32Array(3 * h * w));
+		// Some models load on CoreML but fail on their first run (a layer it can't shape): then CPU
+		const toCpu = onCpu ? undefined : async () => open(['cpu']);
+		return new Detector(session, ort.Tensor as never, info, new Float32Array(3 * h * w), toCpu);
 	}
 
 	private constructor(
-		private readonly session: Session,
+		private session: Session,
 		private readonly Tensor: new (type: 'float32', data: Float32Array, dims: number[]) => unknown,
 		readonly info: DetectorInfo,
 		/** Reused input buffer: the model's input, CHW floats in 0-1. */
 		private readonly input: Float32Array,
+		private toCpu?: () => Promise<Session>,
 	) {}
 
 	/**
@@ -86,7 +86,20 @@ export class Detector {
 		const scale = Math.min(iw / img.w, ih / img.h);
 		letterbox(img, this.input, iw, ih, scale);
 		const feeds = {[this.session.inputNames[0]!]: new this.Tensor('float32', this.input, [1, 3, ih, iw])};
-		const out = (await this.session.run(feeds))[this.session.outputNames[0]!]!;
+		let result: Record<string, {data: Float32Array; dims: readonly number[]}>;
+		try {
+			result = await this.session.run(feeds);
+		} catch (error) {
+			if (!this.toCpu) {
+				throw error;
+			}
+
+			this.session = await this.toCpu();
+			this.toCpu = undefined;
+			result = await this.session.run(feeds);
+		}
+
+		const out = result[this.session.outputNames[0]!]!;
 		return decode(out.data, out.dims, this.info.classes, threshold, iou)
 			.map((d) => ({
 				...d, x: d.x / scale, y: d.y / scale, w: d.w / scale, h: d.h / scale,
@@ -160,6 +173,11 @@ export function decode(data: Float32Array, dims: readonly number[], classes: str
 		}
 	}
 
+	return suppress(found, iou);
+}
+
+/** Non-maximum suppression per class: the best-scoring box of each overlapping group. */
+function suppress(found: Detection[], iou: number): Detection[] {
 	found.sort((p, q) => q.score - p.score);
 	const kept: Detection[] = [];
 	for (const d of found) {
