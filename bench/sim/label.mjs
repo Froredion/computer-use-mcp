@@ -89,8 +89,13 @@ async function findView(png) {
 	}
 
 	// Screenshot pixels are 2 a point on this Mac's display
-	return x1 < 0 ? undefined : {x: x0 / 2, y: y0 / 2, w: (x1 - x0) / 2, h: (y1 - y0) / 2};
+	return x1 < 0
+		? undefined
+		: {
+			x: x0 / 2, y: y0 / 2, w: (x1 - x0) / 2, h: (y1 - y0) / 2,
+		};
 }
+
 let lastPress = 0;
 const deadline = Date.now() + 300_000 + (nviews * 3000);
 while (Date.now() < deadline) {

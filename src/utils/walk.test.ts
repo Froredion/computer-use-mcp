@@ -345,7 +345,9 @@ describe('walkTo', () => {
 		};
 
 		const truth = 1 / (w.degPerCount * w.focal / 57.3);
-		const r = await walkTo(deps, {cls: 'package', view: w.view, stopAt: 5, gain: truth});
+		const r = await walkTo(deps, {
+			cls: 'package', view: w.view, stopAt: 5, gain: truth,
+		});
 		expect(Math.abs(r.gain! / truth)).toBeGreaterThan(0.45);
 	});
 

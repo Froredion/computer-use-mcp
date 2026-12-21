@@ -20,7 +20,8 @@ import {fileURLToPath} from 'node:url';
 import {resolveClaude} from '../real/jobs.mjs';
 import {macTasks, sh} from './tasks.mjs';
 
-if (process.platform !== 'darwin') {
+// Only when run, not when the tests import timeSplit (they run on Windows and Linux too).
+if (process.argv[1] === fileURLToPath(import.meta.url) && process.platform !== 'darwin') {
 	console.error('The work benchmark has macOS tasks so far (Windows tasks come next).');
 	process.exit(2);
 }
