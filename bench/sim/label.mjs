@@ -64,6 +64,8 @@ const lines = () => {
 };
 
 const truth = [];
+/** Each view's boxes, sent a few to a line before the view line */
+const boxes = new Map();
 let started = false;
 /** The game view in logical points, from the calibration marks; the pointer is put inside it. */
 let view;
@@ -99,6 +101,9 @@ while (Date.now() < deadline) {
 			await sleep(1200);
 			sh('screencapture', ['-x', join(out, 'calib.png')]);
 			view = await findView(join(out, 'calib.png'));
+		} else if (l.startsWith('obj')) {
+			const k = /k=(\d+)/.exec(l)[1];
+			boxes.set(k, [...(boxes.get(k) ?? []), l.replace(/^obj k=\d+ /, '')]);
 		} else if (l.startsWith('view')) {
 			// Half the views with the game's own mouse pointer somewhere in them (a first-person game
 			// draws it at the centre; the detector must learn it isn't anything), half with it outside
@@ -112,7 +117,7 @@ while (Date.now() < deadline) {
 			await sleep(450);
 			const k = /k=(\d+)/.exec(l)[1];
 			sh('screencapture', ['-x', '-t', 'jpg', join(out, `view-${k}.jpg`)]);
-			truth.push(l);
+			truth.push([l, ...(boxes.get(k) ?? [])].join(' '));
 			writeFileSync(join(out, 'truth.txt'), `${truth.join('\n')}\n`);
 		} else if (l.startsWith('done')) {
 			sh('pkill', ['-9', '-x', 'RobloxStudio']);

@@ -297,7 +297,12 @@ for k = 1, NVIEWS do
 			table.insert(parts, string.format("%s:%s=%.0f,%.0f,%.0f,%.0f,%.2f,%.1f", tag, o.Name, x0, y0, x1, y1, seen / math.max(1, samples), d))
 		end
 	end
-	print("CUBENCH " .. table.concat(parts, " "))
+	-- Studio's log cuts a line at about 940 characters: the boxes go out a few to a line first, then
+	-- the view line that says they're all out
+	for i = 2, #parts, 6 do
+		print(string.format("CUBENCH obj k=%d ", k) .. table.concat(parts, " ", i, math.min(#parts, i + 5)))
+	end
+	print("CUBENCH " .. parts[1])
 	task.wait(0.8)
 end
 print("CUBENCH done")
@@ -318,6 +323,28 @@ UIS.InputChanged:Connect(function(io)
 		sumX += io.Delta.X; sumY += io.Delta.Y; moves += 1
 	end
 end)
+-- How many of a tag the player could see from here (within 90 studs, nothing in between), in any
+-- direction: what walk_to can find by turning around, as against what needs walking around things
+local CS = game:GetService("CollectionService")
+local sightParams = RaycastParams.new(); sightParams.FilterType = Enum.RaycastFilterType.Exclude
+local function inSight(tag)
+	local n = 0
+	local from = cam.CFrame.Position
+	for _, o in CS:GetTagged(tag) do
+		if o:IsDescendantOf(workspace) then
+			local pos = o:GetPivot().Position
+			if (pos - from).Magnitude < 90 then
+				sightParams.FilterDescendantsInstances = {o, player.Character}
+				-- its middle or its top
+				for _, up in {0.5, 2.5} do
+					local to = pos + Vector3.new(0, up, 0)
+					if not workspace:Raycast(from, to - from, sightParams) then n += 1; break end
+				end
+			end
+		end
+	end
+	return n
+end
 local function state()
 	local _, yaw, _ = cam.CFrame:ToEulerAnglesYXZ()
 	local pitch = math.asin(cam.CFrame.LookVector.Y)
@@ -325,9 +352,9 @@ local function state()
 	local m = UIS:GetMouseLocation()
 	local root = player.Character and player.Character:FindFirstChild("HumanoidRootPart")
 	local p = root and root.Position or Vector3.zero
-	return string.format("state yaw=%.3f pitch=%.3f dx=%d dy=%d n=%d vp=%dx%d mouse=%d,%d lock=%d x=%.1f z=%.1f carried=%d delivered=%d packages=%d",
+	return string.format("state yaw=%.3f pitch=%.3f dx=%d dy=%d n=%d vp=%dx%d mouse=%d,%d lock=%d x=%.1f z=%.1f carried=%d delivered=%d packages=%d seepackage=%d seecounter=%d",
 		math.deg(yaw), math.deg(pitch), sumX, sumY, moves, vp.X, vp.Y, m.X, m.Y, UIS.MouseBehavior.Value, p.X, p.Z,
-		player:GetAttribute("Carried") or 0, player:GetAttribute("Delivered") or 0, #workspace.Packages:GetChildren())
+		player:GetAttribute("Carried") or 0, player:GetAttribute("Delivered") or 0, #workspace.Packages:GetChildren(), inSight("package"), inSight("counter"))
 end
 player.CharacterAdded:Wait()
 task.wait(0.5)

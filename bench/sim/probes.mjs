@@ -81,6 +81,8 @@ for (let launch = 0; launch < launches; launch++) {
 				for (let i = 0; i < times; i++) {
 					for (let attempt = 0; attempt < 2; attempt++) {
 						const before = {pickups: events('pickup').length, delivers: events('deliver').length};
+						// Could it be seen from here at all (turning around)? Else it needs walking around things
+						const visible = (game.last('state')?.[`see${cls}`] ?? 0) > 0;
 						const r = await call({
 							action: 'walk_to', text: cls, press: 'e', distance: cls === 'counter' ? 6 : 4,
 						});
@@ -88,10 +90,10 @@ for (let launch = 0; launch < launches; launch++) {
 						const after = {pickups: events('pickup').length, delivers: events('deliver').length};
 						const worked = cls === 'package' ? after.pickups > before.pickups : after.delivers > before.delivers;
 						const rec = {
-							seed, round, cls, i, attempt, worked, ok: r.ok, error: r.error, distance: r.distance, seconds: r.seconds, call_ms: r.call_ms, frames: r.frames, sidesteps: r.sidesteps, searched_turns: r.searched_turns, pressed: r.pressed,
+							seed, round, cls, i, attempt, worked, visible, ok: r.ok, error: r.error, distance: r.distance, seconds: r.seconds, call_ms: r.call_ms, frames: r.frames, sidesteps: r.sidesteps, searched_turns: r.searched_turns, pressed: r.pressed,
 						};
 						appendFileSync(results, `${JSON.stringify(rec)}\n`);
-						console.log(`seed ${seed} round ${round} ${cls} #${i + 1} try ${attempt + 1}: ${worked ? 'WORKED' : 'no'} (${r.ok ? 'arrived' : r.error}) ${r.seconds ?? '?'} s, ${r.frames ?? '?'} frames`);
+						console.log(`seed ${seed} round ${round} ${cls} #${i + 1} try ${attempt + 1}${visible ? '' : ' (out of sight)'}: ${worked ? 'WORKED' : 'no'} (${r.ok ? 'arrived' : r.error}) ${r.seconds ?? '?'} s, ${r.frames ?? '?'} frames`);
 						if (worked) {
 							break;
 						}
