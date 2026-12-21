@@ -163,7 +163,7 @@ export function explain(error: unknown): Error {
 	return error instanceof Error ? error : new Error(String(error));
 }
 
-const captureCommands = new Set(['ocr', 'ocrfind', 'thumb', 'pixel']);
+const captureCommands = new Set(['stream_start', 'ocr', 'ocrfind', 'thumb', 'pixel']);
 
 /**
  * Send one request to the helper. `timeoutMs` covers the first OCR call too, which can take much

@@ -510,6 +510,137 @@ func pixel(_ req: [String: Any]) throws -> [String: Any] {
 	return ["hex": String(format: "#%02x%02x%02x", bytes[0], bytes[1], bytes[2])]
 }
 
+// MARK: - Frame stream
+
+/// A running capture of one screen region at the display's frame rate, scaled to a small size on
+/// the GPU, for a loop that looks many times a second (a game's view). The latest frame waits in
+/// memory; stream_frame writes it as RGB to a file for the caller to read (cheaper than base64).
+final class FrameStream: NSObject, SCStreamOutput {
+	let stream: SCStream
+	let lock = NSCondition()
+	var latest: (data: [UInt8], w: Int, h: Int, seq: Int, atMs: Double)?
+	var seq = 0
+
+	init(filter: SCContentFilter, config: SCStreamConfiguration) {
+		stream = SCStream(filter: filter, configuration: config, delegate: nil)
+		super.init()
+	}
+
+	func stream(_ stream: SCStream, didOutputSampleBuffer buffer: CMSampleBuffer, of type: SCStreamOutputType) {
+		guard type == .screen, buffer.isValid, let px = CMSampleBufferGetImageBuffer(buffer) else { return }
+		// Only frames with new content (ScreenCaptureKit also sends idle and blank ones)
+		if let info = CMSampleBufferGetSampleAttachmentsArray(buffer, createIfNecessary: false) as? [[SCStreamFrameInfo: Any]],
+		   let raw = info.first?[.status] as? Int, let status = SCFrameStatus(rawValue: raw), status != .complete {
+			return
+		}
+
+		CVPixelBufferLockBaseAddress(px, .readOnly)
+		defer { CVPixelBufferUnlockBaseAddress(px, .readOnly) }
+		let w = CVPixelBufferGetWidth(px), h = CVPixelBufferGetHeight(px)
+		let row = CVPixelBufferGetBytesPerRow(px)
+		guard let base = CVPixelBufferGetBaseAddress(px)?.assumingMemoryBound(to: UInt8.self) else { return }
+		var rgb = [UInt8](repeating: 0, count: w * h * 3)
+		rgb.withUnsafeMutableBufferPointer { out in
+			for y in 0..<h {
+				let src = base + y * row
+				var o = y * w * 3
+				for x in 0..<w {
+					// BGRA
+					out[o] = src[x * 4 + 2]
+					out[o + 1] = src[x * 4 + 1]
+					out[o + 2] = src[x * 4]
+					o += 3
+				}
+			}
+		}
+		lock.lock()
+		seq += 1
+		latest = (rgb, w, h, seq, Date().timeIntervalSince1970 * 1000)
+		lock.broadcast()
+		lock.unlock()
+	}
+}
+
+var frameStream: FrameStream?
+var frameStreamRect: CGRect?
+
+func streamStart(_ req: [String: Any]) throws -> [String: Any] {
+	try requireScreenCapture()
+	let rect = try rectArg(req)
+	let maxw = req["maxw"] as? Int ?? 960
+	let fps = req["fps"] as? Int ?? 60
+	if let s = frameStream, frameStreamRect == rect {
+		return ["started": false, "running": true, "seq": s.seq]
+	}
+
+	_ = try? streamStop([:])
+	let done = DispatchSemaphore(value: 0)
+	var content: SCShareableContent?
+	SCShareableContent.getExcludingDesktopWindows(false, onScreenWindowsOnly: true) { c, _ in
+		content = c
+		done.signal()
+	}
+	guard done.wait(timeout: .now() + 3) == .success, let content,
+	      let display = content.displays.first(where: { CGRect(x: $0.frame.minX, y: $0.frame.minY, width: $0.frame.width, height: $0.frame.height).contains(rect) }) else {
+		throw HelperError(code: "capture_failed", message: "No display holds that region")
+	}
+
+	// Leave the overlay's windows out, as other captures do
+	let apps = excludePid.map { pid in content.applications.filter { $0.processID == pid } } ?? []
+	let filter = SCContentFilter(display: display, excludingApplications: apps, exceptingWindows: [])
+	let config = SCStreamConfiguration()
+	config.sourceRect = rect.offsetBy(dx: -display.frame.minX, dy: -display.frame.minY)
+	let scale = min(1.0, Double(maxw) / Double(rect.width))
+	config.width = max(1, Int((rect.width * scale).rounded()))
+	config.height = max(1, Int((rect.height * scale).rounded()))
+	config.pixelFormat = kCVPixelFormatType_32BGRA
+	config.minimumFrameInterval = CMTime(value: 1, timescale: CMTimeScale(fps))
+	config.queueDepth = 3
+	config.showsCursor = false
+	let s = FrameStream(filter: filter, config: config)
+	try s.stream.addStreamOutput(s, type: .screen, sampleHandlerQueue: DispatchQueue(label: "frames"))
+	var failure: Error?
+	let started = DispatchSemaphore(value: 0)
+	s.stream.startCapture { err in
+		failure = err
+		started.signal()
+	}
+	if started.wait(timeout: .now() + 5) == .timedOut || failure != nil {
+		throw HelperError(code: "capture_failed", message: "Could not start the frame stream: \(failure.map { "\($0.localizedDescription)" } ?? "timed out")")
+	}
+
+	frameStream = s
+	frameStreamRect = rect
+	return ["started": true, "w": config.width, "h": config.height]
+}
+
+func streamStop(_ req: [String: Any]) throws -> [String: Any] {
+	guard let s = frameStream else { return ["stopped": false] }
+	frameStream = nil
+	frameStreamRect = nil
+	let done = DispatchSemaphore(value: 0)
+	s.stream.stopCapture { _ in done.signal() }
+	_ = done.wait(timeout: .now() + 2)
+	return ["stopped": true]
+}
+
+/// The newest frame that arrived after `after_ms` (epoch ms; waiting up to wait_ms for one), as RGB
+/// written to `path`. A loop passes the time of its last action, so it never sees the screen from before it.
+func streamFrame(_ req: [String: Any]) throws -> [String: Any] {
+	guard let s = frameStream else { throw HelperError(code: "no_stream", message: "No frame stream running (stream_start first)") }
+	guard let path = req["path"] as? String else { throw HelperError(code: "bad_request", message: "path required") }
+	let after = req["after_ms"] as? Double ?? (req["after_ms"] as? Int).map(Double.init) ?? 0
+	let waitMs = req["wait_ms"] as? Double ?? (req["wait_ms"] as? Int).map(Double.init) ?? 500
+	let deadline = Date().addingTimeInterval(waitMs / 1000)
+	s.lock.lock()
+	while (s.latest == nil || s.latest!.atMs <= after) && s.lock.wait(until: deadline) {}
+	let f = s.latest
+	s.lock.unlock()
+	guard let f else { throw HelperError(code: "no_frame", message: "No frame yet") }
+	try Data(f.data).write(to: URL(fileURLWithPath: path))
+	return ["w": f.w, "h": f.h, "seq": f.seq, "at_ms": f.atMs, "fresh": f.atMs > after]
+}
+
 // MARK: - OCR
 
 func ocr(_ req: [String: Any], query: String?) throws -> [String: Any] {
@@ -594,6 +725,9 @@ func handle(_ req: [String: Any]) throws -> [String: Any] {
 	case "ocr": return try ocr(req, query: nil)
 	case "ocrfind": return try ocr(req, query: req["text"] as? String)
 	case "thumb": return try thumb(req)
+	case "stream_start": return try streamStart(req)
+	case "stream_frame": return try streamFrame(req)
+	case "stream_stop": return try streamStop(req)
 	case "pixel": return try pixel(req)
 	case "input": return try input(req)
 	case "matchapp":

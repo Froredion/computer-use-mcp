@@ -9,7 +9,9 @@ import {
 	Key,
 } from '@nut-tree-fork/nut-js';
 import {execFileSync} from 'node:child_process';
-import {appendFileSync, writeFileSync} from 'node:fs';
+import {appendFileSync, readFileSync, writeFileSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
 import sharp from 'sharp';
 import {toKeys} from '../utils/xdotoolStringToKeys.js';
 import {jsonResult} from '../utils/response.js';
@@ -502,12 +504,47 @@ async function requireDetector(): Promise<Detector> {
 }
 
 /** Run the detector on a region of the screen (logical points); boxes come back in the region's points. */
-async function detectIn(det: Detector, region: {x: number; y: number; w: number; h: number}, threshold = 0.35): Promise<{dets: Detection[]; ms: number}> {
-	// The model's input width is enough: more pixels only cost capture time
-	const maxw = Math.min(Math.round(region.w * 2), det.info.input[1]);
-	const t = await helperCall<{w: number; h: number; rgb: string}>('thumb', {...region, maxw, rgb: true});
+/** Where the frame stream's frames are handed over (a file is cheaper than base64 in JSON). */
+const streamFile = join(tmpdir(), `computer-use-mcp-frame-${process.pid}.rgb`);
+
+/**
+ * Start a running capture of `region` scaled for the detector (macOS), for a loop that looks many
+ * times a second: each look then takes about a millisecond instead of tens. False if unavailable
+ * (other systems, or COMPUTER_USE_MCP_STREAM=0), when looks capture one frame at a time.
+ */
+async function startStream(det: Detector, region: {x: number; y: number; w: number; h: number}): Promise<boolean> {
+	if (process.platform !== 'darwin' || process.env.COMPUTER_USE_MCP_STREAM === '0') {
+		return false;
+	}
+
+	try {
+		await helperCall('stream_start', {...region, maxw: Math.min(Math.round(region.w * 2), det.info.input[1])});
+		return true;
+	} catch {
+		return false;
+	}
+}
+
+async function stopStream(): Promise<void> {
+	await helperCall('stream_stop', {}).catch(() => undefined);
+}
+
+async function detectIn(det: Detector, region: {x: number; y: number; w: number; h: number}, threshold = 0.35, stream = false): Promise<{dets: Detection[]; ms: number}> {
+	let t: {w: number; h: number};
+	let data: Uint8Array;
+	if (stream) {
+		// The first frame to arrive after now: never the screen from before the last action
+		t = await helperCall<{w: number; h: number}>('stream_frame', {path: streamFile, after_ms: Date.now()});
+		data = new Uint8Array(readFileSync(streamFile));
+	} else {
+		// The model's input width is enough: more pixels only cost capture time
+		const maxw = Math.min(Math.round(region.w * 2), det.info.input[1]);
+		const shot = await helperCall<{w: number; h: number; rgb: string}>('thumb', {...region, maxw, rgb: true});
+		t = shot;
+		data = new Uint8Array(Buffer.from(shot.rgb, 'base64'));
+	}
+
 	const t0 = performance.now();
-	const data = new Uint8Array(Buffer.from(t.rgb, 'base64'));
 	// COMPUTER_USE_MCP_WALK_FRAMES=dir: keep every frame looked at (PPM), for debugging what the detector saw
 	const framesDir = process.env.COMPUTER_USE_MCP_WALK_FRAMES;
 	if (framesDir) {
@@ -844,67 +881,74 @@ async function performAction(args: ActionArgs, space: ScreenSpace, show: Present
 			// COMPUTER_USE_MCP_WALK_TRACE=file.jsonl: every frame the loop saw, for debugging a walk
 			const traceFile = process.env.COMPUTER_USE_MCP_WALK_TRACE;
 			const walkId = Date.now();
-			const r = await walkTo({
+			const streaming = await startStream(det, view);
+			try {
+				const r = await walkTo({
 				// Down to 0.3, to follow a far target through frames where it scores low; a new target is only
 				// chosen at 0.5 and up (a game's own pointer or crosshair can look a little like something)
-				look: async () => (await detectIn(det, view, 0.3)).dets,
-				trace: traceFile
-					? (f) => {
-						appendFileSync(traceFile, `${JSON.stringify({walk: walkId, cls: text, ...f})}\n`);
-					}
-					: undefined,
-				distance: (d) => det.distance(d, view.h, view.w),
-				turn,
-				key: gameKey,
-				sleep: sleepMs,
-				now: () => performance.now(),
-			}, {
-				cls: text, view: {w: view.w, h: view.h}, near, stopAt: distance ?? 5, gain: walkGain, timeoutMs: (timeout ?? 30) * 1000, pickScore: 0.5,
-			});
-			if (r.gain !== undefined) {
-				walkGain = r.gain;
-			}
-
-			if (!r.ok && (r.reason ?? '').includes('measure how far')) {
-				walkGain = undefined;
-			}
-
-			// On arrival, press the key (to interact) and say whether the object is still there after
-			let pressed: Record<string, unknown> | undefined;
-			if (r.ok && press && r.box) {
-				// A game may not take the key the moment the character stops (its prompt is still
-				// appearing): if the thing is still there, once more after a moment
-				const pressOnce = async () => {
-					await gameKey(press, true);
-					await sleepMs(60);
-					await gameKey(press, false);
-					await sleepMs(350);
-					return reacquire((await detectIn(det, view)).dets, text, r.box!);
-				};
-
-				let still = await pressOnce();
-				let presses = 1;
-				if (still) {
-					await sleepMs(300);
-					still = await pressOnce();
-					presses = 2;
+					look: async () => (await detectIn(det, view, 0.3, streaming)).dets,
+					trace: traceFile
+						? (f) => {
+							appendFileSync(traceFile, `${JSON.stringify({walk: walkId, cls: text, ...f})}\n`);
+						}
+						: undefined,
+					distance: (d) => det.distance(d, view.h, view.w),
+					turn,
+					key: gameKey,
+					sleep: sleepMs,
+					now: () => performance.now(),
+				}, {
+					cls: text, view: {w: view.w, h: view.h}, near, stopAt: distance ?? 5, gain: walkGain, timeoutMs: (timeout ?? 30) * 1000, pickScore: 0.5,
+				});
+				if (r.gain !== undefined) {
+					walkGain = r.gain;
 				}
 
-				pressed = {key: press, times: presses, [`${text}_still_there`]: Boolean(still)};
-			}
+				if (!r.ok && (r.reason ?? '').includes('measure how far')) {
+					walkGain = undefined;
+				}
 
-			const toShot = (v: number) => Math.round(v / scale);
-			return jsonResult({
-				ok: r.ok,
-				...(r.reason ? {error: r.reason} : {}),
-				...(r.distance === undefined ? {} : {distance: r.distance}),
-				...(r.box ? {box: [toShot(view.x + r.box.x), toShot(view.y + r.box.y), toShot(r.box.w), toShot(r.box.h)]} : {}),
-				...(pressed ? {pressed} : {}),
-				seconds: Math.round(r.ms / 100) / 10,
-				frames: r.frames,
-				...(r.sidesteps ? {sidesteps: r.sidesteps} : {}),
-				...(r.searched_turns ? {searched_turns: r.searched_turns} : {}),
-			});
+				// On arrival, press the key (to interact) and say whether the object is still there after
+				let pressed: Record<string, unknown> | undefined;
+				if (r.ok && press && r.box) {
+				// A game may not take the key the moment the character stops (its prompt is still
+				// appearing): if the thing is still there, once more after a moment
+					const pressOnce = async () => {
+						await gameKey(press, true);
+						await sleepMs(60);
+						await gameKey(press, false);
+						await sleepMs(350);
+						return reacquire((await detectIn(det, view, 0.35, streaming)).dets, text, r.box!);
+					};
+
+					let still = await pressOnce();
+					let presses = 1;
+					if (still) {
+						await sleepMs(300);
+						still = await pressOnce();
+						presses = 2;
+					}
+
+					pressed = {key: press, times: presses, [`${text}_still_there`]: Boolean(still)};
+				}
+
+				const toShot = (v: number) => Math.round(v / scale);
+				return jsonResult({
+					ok: r.ok,
+					...(r.reason ? {error: r.reason} : {}),
+					...(r.distance === undefined ? {} : {distance: r.distance}),
+					...(r.box ? {box: [toShot(view.x + r.box.x), toShot(view.y + r.box.y), toShot(r.box.w), toShot(r.box.h)]} : {}),
+					...(pressed ? {pressed} : {}),
+					seconds: Math.round(r.ms / 100) / 10,
+					frames: r.frames,
+					...(r.sidesteps ? {sidesteps: r.sidesteps} : {}),
+					...(r.searched_turns ? {searched_turns: r.searched_turns} : {}),
+				});
+			} finally {
+				if (streaming) {
+					await stopStream();
+				}
+			}
 		}
 
 		case 'aim': {
