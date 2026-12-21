@@ -30,3 +30,16 @@ M-series Mac; `evalnear.py` scores objects at least 3% of the view tall, at conf
 Packages and people come out as well as from true labels. Counters lag: fewer examples (161 boxes) and
 Claude's weaker boxes for them; more frames are the cheap fix. mAP50 over all sizes: 0.69 from Claude's
 labels, 0.75 from true labels on the same frames.
+
+**Apache-licensed alternatives to YOLO** (same 230 frames of Claude's labels, `rtdetr.py`, 40 epochs;
+speed through the server's onnxruntime path on an M-series Mac):
+
+| Model | ms a frame | package P / R | person P / R | counter P / R |
+| --- | --- | --- | --- | --- |
+| YOLO11n (AGPL) | 8 (CoreML) | 0.92 / 0.95 | 0.96 / 0.78 | 0.96 / 0.39 |
+| RT-DETRv2-r18 | 66 (CoreML), 73 (CPU) | 0.85 / 0.92 | 0.94 / 0.77 | 0.75 / 0.55 |
+| D-FINE-N | 19 (CPU; CoreML fails on one layer) | 0.71 / 0.94 | 0.77 / 0.76 | 0.51 / 0.57 |
+
+RT-DETR is accurate but too slow for walking; D-FINE-N is fast enough but less precise at these
+settings. YOLO11n is used, with Ultralytics kept to the separate trainer (`trainer/`), which the server
+only runs as a program.
