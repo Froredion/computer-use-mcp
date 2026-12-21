@@ -392,6 +392,10 @@ export async function walkTo(deps: WalkDeps, opts: WalkOptions): Promise<WalkRes
 		let jumped = false;
 		let expected: Box = cur;
 		let slack = 0;
+		// Its motion on screen besides what turns do (points per ms): walking toward something moves it
+		// down and outward, and it may move itself. Predicts where it is, through missed frames too
+		let vel = {x: 0, y: 0};
+		let seenAt = deps.now();
 		let progressAt = deps.now();
 		let progressDist = Number.POSITIVE_INFINITY;
 		let progressHeight = cur.h;
@@ -404,7 +408,8 @@ export async function walkTo(deps: WalkDeps, opts: WalkOptions): Promise<WalkRes
 			const c = centre(cur);
 			const ex = c.x - (view.w / 2);
 			const ey = c.y - (view.h * 0.58);
-			let waitMs = 15;
+			// A look waits for a frame newer than itself anyway (with a frame stream, a few ms)
+		let waitMs = 0;
 			if (lost === 0) {
 				// Steer only on a fresh sighting (turning on a stale box keeps turning past the target),
 				// proportional and damped; the prediction of where the turn moves it stands until it's seen
@@ -521,11 +526,15 @@ export async function walkTo(deps: WalkDeps, opts: WalkOptions): Promise<WalkRes
 			// few misses, a wider window around it (it may have moved on); after a sidestep (the whole
 			// view shifts), whatever looks most like it. Never a different one far away.
 			const prev = cur;
-			const next = track(world, cls, expected, slack) ?? track(world, cls, prev)
-				?? (lost >= 2 ? track(world, cls, expected, slack + (view.w * 0.12)) : undefined)
+			// Where its motion says it is now, with more room the longer since it was seen
+			const dt = deps.now() - seenAt;
+			const pred = {...expected, x: expected.x + (vel.x * dt), y: expected.y + (vel.y * dt)};
+			const room = slack + (Math.hypot(vel.x, vel.y) * dt * 0.5) + (lost * view.w * 0.02);
+			const next = track(world, cls, pred, room) ?? track(world, cls, expected, slack) ?? track(world, cls, prev)
+				?? (lost >= 2 ? track(world, cls, pred, room + (view.w * 0.12)) : undefined)
 				?? (jumped ? reacquire(dets.filter((d) => d.score >= pickScore && !maybeHud(d)), cls, prev) : undefined);
 			deps.trace?.({
-				t: Math.round(deps.now() - t0), seen: dets.filter((d) => d.cls === cls).map((d) => [Math.round(d.x), Math.round(d.y), Math.round(d.w), Math.round(d.h)]), expected: [Math.round(expected.x), Math.round(expected.y)], slack: Math.round(slack), hit: Boolean(next), lost, hud: hud.map((h) => [Math.round(h.x), Math.round(h.y), h.n]), dist: lastDistance && Math.round(lastDistance * 10) / 10,
+				t: Math.round(deps.now() - t0), seen: dets.filter((d) => d.cls === cls).map((d) => [Math.round(d.x), Math.round(d.y), Math.round(d.w), Math.round(d.h)]), expected: [Math.round(pred.x), Math.round(pred.y)], slack: Math.round(room), hit: Boolean(next), lost, hud: hud.map((h) => [Math.round(h.x), Math.round(h.y), h.n]), dist: lastDistance && Math.round(lastDistance * 10) / 10,
 			});
 			if (next && lastTurn && lost === 0 && Math.abs(lastTurn.sx) >= 40) {
 				// Measure the turn rate again on what the turn actually did (the first measure is rough,
@@ -538,7 +547,21 @@ export async function walkTo(deps: WalkDeps, opts: WalkOptions): Promise<WalkRes
 				}
 			}
 
+			if (next && !jumped && dt > 0 && dt < 600) {
+				// Its own motion: where it is against where the turns alone would have put it
+				const mx = (centre(next).x - centre(expected).x) / dt;
+				const my = (centre(next).y - centre(expected).y) / dt;
+				const cap = view.w / 1000;
+				vel = {
+					x: Math.max(-cap, Math.min(cap, (vel.x * 0.6) + (mx * 0.4))),
+					y: Math.max(-cap, Math.min(cap, (vel.y * 0.6) + (my * 0.4))),
+				};
+			} else if (next) {
+				vel = {x: 0, y: 0};
+			}
+
 			if (next) {
+				seenAt = deps.now();
 				lastTurn = undefined;
 				cur = next;
 				target = next;
