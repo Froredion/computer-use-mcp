@@ -43,3 +43,25 @@ speed through the server's onnxruntime path on an M-series Mac):
 RT-DETR is accurate but too slow for walking; D-FINE-N is fast enough but less precise at these
 settings. YOLO11n is used, with Ultralytics kept to the separate trainer (`trainer/`), which the server
 only runs as a program.
+
+## End to end: `train_detector` in a session
+
+`node bench/sim/job.mjs --train` starts the job with no detector and tells Claude to train one first
+(`COMPUTER_USE_MCP_TRAINER_PYTHON` set, each run in a fresh training folder):
+
+| Layout | Frames | Labelling | mAP50 package / counter / person | Whole run | Calls (screenshots) | Claude's cost | Result |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| 202 | 144 | $0.78 | 0.75 / 0.17 / 0.99 | 342 s | 7 (0) | $0.04 | 3/3 delivered |
+| 203 | 191 | $1.01 | 0.94 / 0.58 / 0.95 | 739 s | 51 (16) | $0.41 | 3/3 delivered |
+| 205 | 191 | $1.01 | 1.00 / – / 1.00 | 447 s | 19 (2) | $0.12 | 3/3 delivered |
+
+(– : no counter in that run's held-out frames.) What it took to get there:
+- Labelling with the frames inside the message, one turn, `--tools ""`: $0.07 for 12 frames. Having
+  Claude read each frame with the Read tool cost about 15 times as much.
+- Holding out runs of consecutive frames for scoring: neighbouring frames are near copies, so a random
+  split scored counters 0.88 while they were found a tenth of the time in play.
+- A model trained on a couple of hundred frames has seen few close-ups, and the game's "E Pick up"
+  prompt covers a package once it's in reach: the detector loses it in the last steps. Walks used to
+  look for it by walking on, past it; now a big thing that vanishes right ahead ends the walk there and
+  the press is tried, counted only if it brings up text ("Picked up a package (carrying 1)"). Before
+  that, layout 202 took 126 calls and 42 screenshots, and once failed outright.

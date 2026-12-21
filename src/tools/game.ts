@@ -365,8 +365,8 @@ async function trainDetector(args: GameArgs, ctx: GameContext): Promise<CallTool
 			resetDetector();
 		}
 
-		// Weak: scored low on the held-out frames, or learned from too few boxes to know it elsewhere
-		const weak = job.classes.filter((k) => (job!.map50_by_class?.[k] ?? 0) < 0.7 || (job!.boxes_by_class?.[k] ?? 0) < 100);
+		// Weak: scored low on the held-out frames, or learned from too few boxes to know it elsewhere (a class missing from them goes by its boxes alone)
+		const weak = job.classes.filter((k) => (job!.map50_by_class?.[k] ?? 1) < 0.7 || (job!.boxes_by_class?.[k] ?? 0) < 100);
 		return jsonResult({
 			...jobStatus(job),
 			...(job.phase === 'done' && weak.length > 0 ? {weak: `${weak.join(', ')} came out weak (few examples: ${weak.map((k) => `${k} ${job!.boxes_by_class?.[k] ?? 0} boxes`).join(', ')}). Walks to them will often lose sight of them. Do this before the job, it pays back in walks that work: go where they're in view (walk to them, or turn to face them), then call train_detector again with the same text (duration 60): it adds the new frames to these and trains again, a few minutes`} : {}),
