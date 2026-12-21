@@ -367,6 +367,24 @@ describe('walkTo', () => {
 		expect(w.held.size).toBe(0);
 	});
 
+	it('stops where a big thing right ahead vanishes (a game prompt over it), instead of walking past it', async () => {
+		const w = new World();
+		w.objects.push({
+			cls: 'package', x: 0, z: 30, h: 1.6, w: 2,
+		});
+		const deps = w.deps();
+		deps.distance = () => undefined;
+		const {look} = deps;
+		// Hidden while still well up in the view, short of the size that counts as arrived
+		deps.look = async () => (w.distanceTo('package') < 10 ? (w.advance(w.frameMs), []) : look());
+		const r = await walkTo(deps, {cls: 'package', view: w.view, stopHeight: 0.4});
+		expect(r.ok).toBe(false);
+		expect(r.reason).toBe('lost sight of the package right ahead');
+		expect(w.distanceTo('package')).toBeGreaterThan(4);
+		expect(w.distanceTo('package')).toBeLessThan(10);
+		expect(w.held.size).toBe(0);
+	});
+
 	it('walks toward a spot to find something too far to see, then to it', async () => {
 		const w = new World();
 		w.noise.realScores = true;

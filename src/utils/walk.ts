@@ -132,6 +132,10 @@ export function walkAdvice(reason: string | undefined, cls: string, inView: bool
 		return 'something is in the way: turn so the way round is clear (a screenshot shows it), then walk_to again';
 	}
 
+	if (reason?.endsWith('right ahead')) {
+		return `the ${cls} is probably within reach, hidden by the game's own prompt over it: press the key to use it (a screenshot shows the prompt), or step forward a little and look again`;
+	}
+
 	if (inView) {
 		return `a ${cls} is in view: walk_to again (with coordinate on it to pick that one)`;
 	}
@@ -462,6 +466,9 @@ export async function walkTo(deps: WalkDeps, opts: WalkOptions): Promise<WalkRes
 		const closeBelow = (d: Detection) => d.y + d.h >= view.h * 0.75 && (lastDistance === undefined
 			? opts.stopHeight !== undefined && tallest / view.h >= opts.stopHeight * 0.6
 			: lastDistance <= stopAt * 1.6);
+		// Without a distance fit: big and centred when it went, so probably within reach
+		const closeAhead = (d: Detection) => lastDistance === undefined && opts.stopHeight !== undefined
+			&& tallest / view.h >= opts.stopHeight * 0.3 && Math.abs(centre(d).x - (view.w / 2)) < view.w * 0.2;
 		// Times a lost target has been looked for before giving up
 		let recoveries = 0;
 		// Lost for good by the frames: look for it once more where it most likely went. Far ahead, it
@@ -683,6 +690,12 @@ export async function walkTo(deps: WalkDeps, opts: WalkOptions): Promise<WalkRes
 				await press(keys.forward, false);
 				deps.trace?.({phase: 'arrived-below'});
 				return result(true);
+			} else if (lost >= 3 && deps.now() - seenAt >= 350 && closeAhead(cur)) {
+				// Gone right ahead, big, with no distance to go by: a game often covers a thing in reach with
+				// its own prompt ("E Pick up"). Stop here; walking on would go past it
+				await press(keys.forward, false);
+				deps.trace?.({phase: 'lost-ahead'});
+				return result(false, `lost sight of the ${cls} right ahead`);
 			} else if (lost >= 3 && deps.now() - seenAt >= 350 && lastTurn && !undone) {
 				// (by time as well as frames: frames can come every few ms, and a game shows a turn ~0.1 s late)
 				// Gone right after a turn: the turn carried it out of view. Turn back and look there

@@ -189,15 +189,14 @@ async function walk(args: GameArgs, ctx: GameContext): Promise<CallToolResult> {
 		// A self-trained model often drops a thing in the last steps (it saw few close-ups): lost right
 		// ahead and low in the view, it's probably within reach. Press there, and count it reached if the
 		// press brings up new text
-		const lostClose = Boolean(!r.ok && press && guessing && r.box && r.reason === `lost sight of the ${text}`
-			&& Math.abs(r.box.x + (r.box.w / 2) - (view.w / 2)) < view.w * 0.2 && r.box.y + (r.box.h / 2) > view.h * 0.4);
+		const lostClose = Boolean(!r.ok && press && guessing && r.box && r.reason === `lost sight of the ${text} right ahead`);
 		if ((r.ok || lostClose) && press && r.box) {
 			// Text before the press, to tell what it brought up ("Delivered!"); if the thing is still there and
 			// nothing appeared, once more after a moment (a game may not take the key the moment it stops)
 			const readText = async () => {
 				try {
 					const o = await helperCall<{lines: {text: string}[]}>('ocr', {...view, fast: true});
-					return o.lines.map((l) => l.text.trim()).filter(Boolean);
+					return o.lines.map((l) => l.text.trim()).filter((t) => /[\p{L}\p{N}]{2,}/u.test(t));
 				} catch {
 					return [];
 				}
