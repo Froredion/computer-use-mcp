@@ -818,7 +818,7 @@ async function performAction(args: ActionArgs, space: ScreenSpace, show: Present
 					score: Math.round(d.score * 100) / 100,
 					box: [toShot(region.x + d.x), toShot(region.y + d.y), toShot(d.w), toShot(d.h)],
 					centre: [toShot(region.x + d.x + (d.w / 2)), toShot(region.y + d.y + (d.h / 2))],
-					...(det.distance(d, region.h) === undefined ? {} : {distance: Math.round(det.distance(d, region.h)! * 10) / 10}),
+					...(det.distance(d, region.h, region.w) === undefined ? {} : {distance: Math.round(det.distance(d, region.h, region.w)! * 10) / 10}),
 				})),
 				ms: {detect: Math.round(ms), total: Math.round(performance.now() - t0)},
 			});
@@ -851,7 +851,7 @@ async function performAction(args: ActionArgs, space: ScreenSpace, show: Present
 				trace: traceFile ? (f) => {
 					appendFileSync(traceFile, `${JSON.stringify({walk: walkId, cls: text, ...f})}\n`);
 				} : undefined,
-				distance: (d) => det.distance(d, view.h),
+				distance: (d) => det.distance(d, view.h, view.w),
 				turn,
 				key: gameKey,
 				sleep: sleepMs,

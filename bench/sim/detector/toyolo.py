@@ -4,7 +4,8 @@
 
 An object is labelled when at least MIN_SEEN of it is unblocked; mostly hidden ones are left out (a
 detector taught to see through walls would send a walking player into them). Also writes
-sizes.jsonl: each labelled box's height (as a fraction of the view's height) and its true distance,
+sizes.jsonl: each labelled box's height and width (as fractions of the view's height; null where cut
+  off by the view's edge) and its true distance,
 which fit.py turns into a per-class distance estimate.
 """
 import json, os, re, sys
@@ -44,14 +45,16 @@ def convert(src, dst, split, sizes):
                 continue
             # truth is in viewport points; the screenshot has 2 pixels a point
             bx0, by0, bx1, by1 = [float(v) * 2 * s for v in (a, b, c, d)]
-            full_h = (by1 - by0) / h
+            full_h, full_w = (by1 - by0) / h, (bx1 - bx0) / h
+            cut_y, cut_x = by0 <= 0 or by1 >= h, bx0 <= 0 or bx1 >= W
             bx0, by0, bx1, by1 = max(0, bx0), max(0, by0), min(W, bx1), min(h, by1)
             if bx1 - bx0 < 2 or by1 - by0 < 4:
                 continue
             i = CLASSES.index(cls)
             rows.append(f"{i} {(bx0 + bx1) / 2 / W:.5f} {(by0 + by1) / 2 / h:.5f} {(bx1 - bx0) / W:.5f} {(by1 - by0) / h:.5f}")
-            if by0 > 0 and by1 < h:  # not cut by the view's edge: its height says how far it is
-                sizes.write(json.dumps({"cls": cls, "h": full_h, "dist": float(dist)}) + "\n")
+            # A size not cut by the view's edge says how far it is: the height, else the width
+            if not cut_y or not cut_x:
+                sizes.write(json.dumps({"cls": cls, "h": None if cut_y else full_h, "w": None if cut_x else full_w, "dist": float(dist)}) + "\n")
         open(f"{dst}/labels/{split}/{tag}-{k}.txt", "w").write("\n".join(rows) + ("\n" if rows else ""))
         n += 1
         boxes += len(rows)

@@ -230,7 +230,12 @@ export async function walkTo(deps: WalkDeps, opts: WalkOptions): Promise<WalkRes
 			return dist;
 		}
 
-		return ref && !cutSide && !cutTop ? ref.dist * ref.w / d.w : undefined;
+		if (ref && !cutSide && !cutTop) {
+			return ref.dist * ref.w / d.w;
+		}
+
+		// Never seen whole (it was close from the start): the detector's own estimate, by width
+		return cutSide ? undefined : deps.distance(d);
 	};
 
 	const arrived = (d: Detection): boolean => {

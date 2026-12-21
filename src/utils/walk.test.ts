@@ -160,12 +160,12 @@ class World {
 				return seen.filter((d) => d.score >= 0.3);
 			},
 			distance: (d: Detection) => {
+				// k from the pinhole model: distance = focal * height / box height (or by width, cut off)
+				const o = this.objects.find((p) => p.cls === d.cls)!;
 				if (d.y <= 1 || d.y + d.h >= this.view.h - 1) {
-					return undefined;
+					return d.x <= 1 || d.x + d.w >= this.view.w - 1 ? undefined : this.focal * o.w / d.w;
 				}
 
-				// k from the pinhole model: distance = focal * height / box height
-				const o = this.objects.find((p) => p.cls === d.cls)!;
 				return this.focal * o.h / d.h;
 			},
 			turn: async (dx: number, dy: number) => {

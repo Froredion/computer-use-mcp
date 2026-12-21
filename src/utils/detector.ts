@@ -21,7 +21,7 @@ export type Detection = {
 	cls: string; score: number; x: number; y: number; w: number; h: number;
 };
 
-export type DetectorInfo = {input: [number, number]; classes: string[]; distance?: Record<string, number>};
+export type DetectorInfo = {input: [number, number]; classes: string[]; distance?: Record<string, number>; distance_w?: Record<string, number>};
 
 type Session = {
 	inputNames: readonly string[];
@@ -94,13 +94,19 @@ export class Detector {
 	}
 
 	/** Rough distance to a detection from its height, or undefined if the class has no fit or it's cut off. */
-	distance(d: Detection, viewHeight: number): number | undefined {
+	distance(d: Detection, viewHeight: number, viewWidth?: number): number | undefined {
 		const k = this.info.distance?.[d.cls];
-		if (!k || d.y <= 1 || d.y + d.h >= viewHeight - 1) {
-			return undefined;
+		if (k && d.y > 1 && d.y + d.h < viewHeight - 1) {
+			return k / (d.h / viewHeight);
 		}
 
-		return k / (d.h / viewHeight);
+		// Cut off at the top or bottom (close up): by its width, if that isn't cut off too
+		const kw = this.info.distance_w?.[d.cls];
+		if (kw && viewWidth !== undefined && d.x > 1 && d.x + d.w < viewWidth - 1) {
+			return kw / (d.w / viewHeight);
+		}
+
+		return undefined;
 	}
 }
 
