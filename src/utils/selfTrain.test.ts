@@ -1,9 +1,11 @@
-import {mkdtempSync, readFileSync} from 'node:fs';
+import {
+	mkdirSync, mkdtempSync, readFileSync, writeFileSync,
+} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {describe, expect, it} from 'vitest';
 import {
-	labelAndTrain, labelPrompt, parseClasses, parseLabels, type TrainJob,
+	carryOver, labelAndTrain, labelPrompt, parseClasses, parseLabels, type TrainJob,
 } from './selfTrain.js';
 
 describe('parseClasses', () => {
@@ -101,5 +103,22 @@ describe('labelAndTrain', () => {
 
 	it('asks for every class with its description', () => {
 		expect(labelPrompt(['a.jpg'], parseClasses('package: a box; counter'), {w: 10, h: 5})).toMatch(/- package: a box\n- counter\n/);
+	});
+});
+
+describe('carryOver', () => {
+	it('brings the frames and labels of the last training of the same classes', () => {
+		const root = mkdtempSync(join(tmpdir(), 'carry-'));
+		for (const [name, image] of [['package-counter-2026-01-01T00', 'f-0001.jpg'], ['package-counter-2026-01-02T00', 'f-0007.jpg'], ['package-2026-01-03T00', 'f-0009.jpg']] as const) {
+			mkdirSync(join(root, name, 'frames'), {recursive: true});
+			writeFileSync(join(root, name, 'frames', image), 'jpg');
+			writeFileSync(join(root, name, 'labels.jsonl'), `${JSON.stringify({image, boxes: [{class: 'package', box: [0, 0, 1, 1]}]})}\n`);
+		}
+
+		const dir = join(root, 'package-counter-2026-01-04T00');
+		mkdirSync(join(dir, 'frames'), {recursive: true});
+		expect(carryOver(root, dir, ['package', 'counter'])).toBe(1);
+		expect(readFileSync(join(dir, 'frames', 'pf-0007.jpg'), 'utf8')).toBe('jpg');
+		expect(JSON.parse(readFileSync(join(dir, 'labels.jsonl'), 'utf8'))).toMatchObject({image: 'pf-0007.jpg'});
 	});
 });

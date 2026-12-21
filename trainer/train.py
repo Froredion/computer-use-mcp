@@ -12,7 +12,7 @@ labels.jsonl, one frame a line: {"image": "f-0001.jpg", "boxes": [{"class": "pac
 (pixels of that image). Writes OUT/model.onnx and OUT/model.json ({"input": [h, w], "classes": [...]}),
 and prints one JSON line per stage and epoch, for the server to follow.
 """
-import argparse, json, os, random, shutil, sys
+import argparse, json, os, shutil, sys
 
 p = argparse.ArgumentParser()
 p.add_argument('--frames', required=True)
@@ -40,16 +40,17 @@ if len(rows) < 20:
     say(stage='error', error=f'only {len(rows)} labelled frames: need at least 20')
     sys.exit(2)
 
-# A YOLO dataset beside the output: every 10th frame held out to score the model on
+# A YOLO dataset beside the output: one run of consecutive frames in ten held out to score the model on
+# (neighbouring frames are near copies: holding out single frames would score it on what it trained on)
 ds = os.path.join(a.out, 'ds')
 shutil.rmtree(ds, ignore_errors=True)
 for split in ('train', 'val'):
     os.makedirs(os.path.join(ds, 'images', split))
     os.makedirs(os.path.join(ds, 'labels', split))
-random.Random(0).shuffle(rows)
+rows.sort(key=lambda r: r['image'])
 boxes = 0
 for i, r in enumerate(rows):
-    split = 'val' if i % 10 == 0 else 'train'
+    split = 'val' if (i // 12) % 10 == 9 else 'train'
     src = os.path.join(a.frames, r['image'])
     with Image.open(src) as im:
         w, h = im.size
@@ -82,4 +83,16 @@ onnx = YOLO(os.path.join(a.out, 'run', 'weights', 'best.pt')).export(format='onn
 shutil.copy(onnx, os.path.join(a.out, 'model.onnx'))
 with open(os.path.join(a.out, 'model.json'), 'w') as f:
     json.dump({'input': [eh, a.imgsz], 'classes': classes}, f, indent=1)
-say(stage='done', model=os.path.join(a.out, 'model.onnx'))
+# How well each class came out, on the held-out frames (a weak one needs more frames showing it)
+per = {}
+try:
+    m = YOLO(os.path.join(a.out, 'run', 'weights', 'best.pt')).val(data=os.path.join(ds, 'data.yaml'), imgsz=a.imgsz, device=device, plots=False, verbose=False)
+    per = {classes[i]: round(float(v), 3) for i, v in zip(m.box.ap_class_index, m.box.ap50)}
+except Exception as e:
+    say(stage='warning', warning=f'per-class scores unavailable: {e}')
+counts = {}
+for r in rows:
+    for b in r.get('boxes', []):
+        if b.get('class') in classes:
+            counts[b['class']] = counts.get(b['class'], 0) + 1
+say(stage='done', model=os.path.join(a.out, 'model.onnx'), map50_by_class=per, boxes_by_class=counts)

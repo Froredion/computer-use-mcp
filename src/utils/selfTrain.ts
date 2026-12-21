@@ -9,7 +9,9 @@
  *    COMPUTER_USE_MCP_TRAINER_PYTHON. It is only ever run as a program, never imported.
  */
 import {spawn} from 'node:child_process';
-import {appendFileSync, existsSync, writeFileSync} from 'node:fs';
+import {
+	appendFileSync, copyFileSync, existsSync, readdirSync, readFileSync, writeFileSync,
+} from 'node:fs';
 import {dirname, join} from 'node:path';
 import {fileURLToPath} from 'node:url';
 
@@ -80,6 +82,9 @@ export type TrainJob = {
 	epoch?: number | undefined;
 	epochs: number;
 	map50?: number | undefined;
+	/** Per class, on the held-out frames, and how many boxes of each it learned from. */
+	map50_by_class?: Record<string, number>;
+	boxes_by_class?: Record<string, number>;
 	model?: string | undefined;
 	error?: string;
 	started: number;
@@ -144,7 +149,10 @@ export async function labelAndTrain(job: TrainJob, files: string[], specs: Class
 	const exec = opts.run ?? run;
 	const framesDir = join(job.dir, 'frames');
 	const labelsPath = join(job.dir, 'labels.jsonl');
-	writeFileSync(labelsPath, '');
+	if (!existsSync(labelsPath)) {
+		writeFileSync(labelsPath, '');
+	}
+
 	try {
 		const batch = opts.batch ?? 12;
 		const chunks: string[][] = [];
@@ -194,7 +202,7 @@ export async function labelAndTrain(job: TrainJob, files: string[], specs: Class
 				await labelChunk(c);
 			}
 		}));
-		if (job.labelled < 20) {
+		if (job.labelled < 20 && files.length > 0) {
 			throw new Error(`Claude labelled only ${job.labelled} of ${files.length} frames${failures ? ` (${failures} calls failed: is the claude CLI installed and signed in?)` : ''}`);
 		}
 
@@ -210,12 +218,14 @@ export async function labelAndTrain(job: TrainJob, files: string[], specs: Class
 				}
 
 				try {
-					const e = JSON.parse(line) as {stage: string; epoch?: number; map50?: number; model?: string; error?: string};
+					const e = JSON.parse(line) as {stage: string; epoch?: number; map50?: number; model?: string; error?: string; map50_by_class?: Record<string, number>; boxes_by_class?: Record<string, number>};
 					if (e.stage === 'epoch') {
 						job.epoch = e.epoch;
 						job.map50 = e.map50;
 					} else if (e.stage === 'done') {
 						job.model = e.model;
+						job.map50_by_class = e.map50_by_class ?? {};
+						job.boxes_by_class = e.boxes_by_class ?? {};
 					} else if (e.stage === 'error') {
 						trainerError = e.error ?? '';
 					}
@@ -233,4 +243,40 @@ export async function labelAndTrain(job: TrainJob, files: string[], specs: Class
 	} finally {
 		job.finished = Date.now();
 	}
+}
+
+/**
+ * The frames and labels of the last training of the same classes under `root`, copied into `dir`
+ * (frames renamed p-...), so a new training builds on them. How many frames that brought.
+ */
+export function carryOver(root: string, dir: string, classes: string[]): number {
+	const key = classes.join('-').slice(0, 40);
+	const last = existsSync(root)
+		? readdirSync(root).filter((d) => d.startsWith(`${key}-20`) && join(root, d) !== dir && existsSync(join(root, d, 'labels.jsonl'))).sort().pop()
+		: undefined;
+	if (!last) {
+		return 0;
+	}
+
+	let n = 0;
+	const out: string[] = [];
+	for (const line of readFileSync(join(root, last, 'labels.jsonl'), 'utf8').split('\n')) {
+		if (!line.trim()) {
+			continue;
+		}
+
+		const r = JSON.parse(line) as {image: string; boxes: unknown[]};
+		const src = join(root, last, 'frames', r.image);
+		if (!existsSync(src)) {
+			continue;
+		}
+
+		const image = r.image.startsWith('p') ? r.image : `p${r.image}`;
+		copyFileSync(src, join(dir, 'frames', image));
+		out.push(JSON.stringify({...r, image}));
+		n += 1;
+	}
+
+	writeFileSync(join(dir, 'labels.jsonl'), out.length > 0 ? `${out.join('\n')}\n` : '');
+	return n;
 }

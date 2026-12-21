@@ -17,7 +17,9 @@ import sharp from 'sharp';
 import {
 	configuredDetector, resetDetector, type Detection, type Detector,
 } from '../utils/detector.js';
-import {labelAndTrain, parseClasses, type TrainJob} from '../utils/selfTrain.js';
+import {
+	carryOver, labelAndTrain, parseClasses, type TrainJob,
+} from '../utils/selfTrain.js';
 import {walkTo, reacquire, walkAdvice} from '../utils/walk.js';
 import {gameKey, turn} from '../utils/gameInput.js';
 import {moveRelative} from '../utils/pointer.js';
@@ -301,8 +303,9 @@ async function collectFrames(view: Rect, dir: string, seconds: number): Promise<
 			const file = `f-${String(i).padStart(4, '0')}.jpg`;
 			await sharp(Buffer.from(t.rgb, 'base64'), {raw: {width: t.w, height: t.h, channels: 3}}).jpeg({quality: 85}).toFile(join(dir, file));
 			files.push(file);
-			const move = i % 12;
-			await (move === 11 ? hold('w', 1500) : (move === 5 ? hold(i % 24 < 12 ? 'a' : 'd', 600) : turn(step, 0)));
+			// Mostly turning, with a walk every few frames, to see things from many places
+			const move = i % 8;
+			await (move === 7 ? hold('w', 2500) : (move === 3 ? hold(i % 16 < 8 ? 'a' : 'd', 600) : turn(step, 0)));
 		}
 	} finally {
 		for (const k of ['w', 'a', 'd']) {
@@ -321,7 +324,8 @@ function jobStatus(j: TrainJob): Record<string, unknown> {
 		labelled: j.labelled,
 		boxes: j.boxes,
 		label_cost_usd: Math.round(j.cost_usd * 100) / 100,
-		...(j.epoch === undefined ? {} : {epoch: `${j.epoch}/${j.epochs}`, map50: j.map50}),
+		...(j.epoch === undefined ? {} : {epoch: `${Math.min(j.epoch, j.epochs)}/${j.epochs}`, map50: j.map50}),
+		...(j.map50_by_class ? {map50_by_class: j.map50_by_class} : {}),
 		...(j.model ? {model: j.model} : {}),
 		...(j.error ? {error: j.error} : {}),
 		minutes: Math.round(((j.finished ?? Date.now()) - j.started) / 6000) / 10,
@@ -346,8 +350,11 @@ async function trainDetector(args: GameArgs, ctx: GameContext): Promise<CallTool
 			resetDetector();
 		}
 
+		// Weak: scored low on the held-out frames, or learned from too few boxes to know it elsewhere
+		const weak = job.classes.filter((k) => (job!.map50_by_class?.[k] ?? 0) < 0.7 || (job!.boxes_by_class?.[k] ?? 0) < 100);
 		return jsonResult({
 			...jobStatus(job),
+			...(job.phase === 'done' && weak.length > 0 ? {weak: `${weak.join(', ')} came out weak (few examples: ${weak.map((k) => `${k} ${job!.boxes_by_class?.[k] ?? 0} boxes`).join(', ')}). To improve, go where they're in view (walk_to toward them, or turn to face them) and call train_detector again with the same text: it adds the new frames to these and trains again`} : {}),
 			...(job.phase === 'done' ? {next: `detect and walk_to now use it (classes: ${job.classes.join(', ')}). It knows no distances yet: walk_to stops when the thing is about a third of the view tall, and learns the right size from each press that works`} : {}),
 			...(job.phase === 'labelling' || job.phase === 'training' ? {next: 'still going: call train_detector again (timeout up to 120 s waits for it), or carry on with other work meanwhile'} : {}),
 		});
@@ -366,17 +373,19 @@ async function trainDetector(args: GameArgs, ctx: GameContext): Promise<CallTool
 	const root = process.env.COMPUTER_USE_MCP_TRAIN_DIR ?? join(homedir(), '.computer-use-mcp', 'detectors');
 	const dir = join(root, `${specs.map((c) => c.name).join('-').slice(0, 40)}-${new Date().toISOString().replaceAll(/[:.]/g, '-')}`);
 	mkdirSync(join(dir, 'frames'), {recursive: true});
+	// Builds on the last training of the same things: its frames and labels come along
+	const earlier = carryOver(root, dir, specs.map((c) => c.name));
 	const view = await ctx.view();
 	const {files, size} = await collectFrames(view, join(dir, 'frames'), Math.min(300, Math.max(20, args.duration ?? 60)));
 	job = {
-		name: dir.split('/').pop()!, dir, classes: specs.map((c) => c.name), phase: 'labelling', frames: files.length, labelled: 0, boxes: 0, cost_usd: 0, epochs: 15, started: Date.now(),
+		name: dir.split('/').pop()!, dir, classes: specs.map((c) => c.name), phase: 'labelling', frames: files.length + earlier, labelled: earlier, boxes: 0, cost_usd: 0, epochs: 15, started: Date.now(),
 	};
 	// In the background: labelling and training take minutes, and need no screen
 	void labelAndTrain(job, files, specs, size, {python, ...(process.env.COMPUTER_USE_MCP_CLAUDE ? {claude: process.env.COMPUTER_USE_MCP_CLAUDE} : {})});
 	return jsonResult({
 		...jobStatus(job),
 		dir,
-		next: `collected ${files.length} frames of the game; Claude is labelling them and the trainer then trains on them, about ${Math.ceil(files.length / 40) + 4} minutes in all, in the background. Call train_detector without text to see how it is going (timeout: seconds to wait for it); detect and walk_to use the new model once it says done`,
+		next: `collected ${files.length} frames of the game${earlier ? ` (plus ${earlier} from the last training of these)` : ''}; Claude is labelling them and the trainer then trains on them, about ${Math.ceil(files.length / 40) + 4} minutes in all, in the background. Call train_detector without text to see how it is going (timeout: seconds to wait for it); detect and walk_to use the new model once it says done`,
 	});
 }
 
