@@ -83,7 +83,7 @@ export function track(dets: Detection[], cls: string, prev: Box, slack = 0): Det
 
 		// Not much smaller (close up, it can grow fast): a small lookalike such as a pointer is not it
 		const size = Math.max(d.w, d.h) / Math.max(prev.w, prev.h);
-		if (size < 0.6 || size > 3) {
+		if (size < 0.5 || size > 3) {
 			continue;
 		}
 
@@ -234,6 +234,11 @@ export async function walkTo(deps: WalkDeps, opts: WalkOptions): Promise<WalkRes
 	};
 
 	const arrived = (d: Detection): boolean => {
+		// Filling the view: there, whatever the estimate (cut off on all sides, it can't be measured)
+		if (d.h >= view.h * 0.85 || d.w >= view.w * 0.7) {
+			return true;
+		}
+
 		const dist = estimate(d);
 		if (dist !== undefined) {
 			lastDistance = dist;
@@ -351,6 +356,11 @@ export async function walkTo(deps: WalkDeps, opts: WalkOptions): Promise<WalkRes
 		});
 		if (!target) {
 			return result(false, `no ${cls} in view, even after turning around`);
+		}
+
+		// Already there?
+		if (arrived(target)) {
+			return result(true);
 		}
 
 		// 2. The turn rate, if still unknown: measured on the target itself

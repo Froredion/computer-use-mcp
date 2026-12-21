@@ -84,7 +84,7 @@ for (let launch = 0; launch < launches; launch++) {
 						// Could it be seen from here at all (turning around)? Else it needs walking around things
 						const visible = (game.last('state')?.[`see${cls}`] ?? 0) > 0;
 						const r = await call({
-							action: 'walk_to', text: cls, press: 'e', distance: cls === 'counter' ? 6 : 4,
+							action: 'walk_to', text: cls, press: 'e', distance: cls === 'counter' ? 8 : 4,
 						});
 						await sleep(400);
 						const after = {pickups: events('pickup').length, delivers: events('deliver').length};
