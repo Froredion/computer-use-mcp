@@ -16,7 +16,8 @@
   "types": "dist/index.d.ts",
   "bin": "dist/main.js",
   "files": [
-    "dist"
+    "dist",
+    "trainer"
   ],
   "mcpName": "io.github.Froredion/computer-use-mcp",
   "scripts": {

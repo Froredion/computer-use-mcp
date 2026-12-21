@@ -351,6 +351,22 @@ describe('walkTo', () => {
 		expect(Math.abs(r.gain! / truth)).toBeGreaterThan(0.45);
 	});
 
+	it('counts a close thing that goes under the camera as reached (no distance fit, size not reached yet)', async () => {
+		const w = new World();
+		w.objects.push({
+			cls: 'package', x: 2, z: 30, h: 1.6, w: 2,
+		});
+		const deps = w.deps();
+		deps.distance = () => undefined;
+		const {look} = deps;
+		// The detector stops seeing it once it's this close (under the camera, as in a game)
+		deps.look = async () => (w.distanceTo('package') < 4 ? (w.advance(w.frameMs), []) : look());
+		const r = await walkTo(deps, {cls: 'package', view: w.view, stopHeight: 0.4});
+		expect(r.ok, r.reason).toBe(true);
+		expect(w.distanceTo('package')).toBeLessThan(6);
+		expect(w.held.size).toBe(0);
+	});
+
 	it('walks toward a spot to find something too far to see, then to it', async () => {
 		const w = new World();
 		w.noise.realScores = true;

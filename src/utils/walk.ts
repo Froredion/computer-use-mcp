@@ -456,6 +456,12 @@ export async function walkTo(deps: WalkDeps, opts: WalkOptions): Promise<WalkRes
 		let progressAt = deps.now();
 		let progressDist = Number.POSITIVE_INFINITY;
 		let progressHeight = cur.h;
+		// Nearly there and low in the view: losing it now means it went under the camera
+		// (its biggest whole box: the last one may be cut off by the bottom edge already)
+		let tallest = 0;
+		const closeBelow = (d: Detection) => d.y + d.h >= view.h * 0.75 && (lastDistance === undefined
+			? opts.stopHeight !== undefined && tallest / view.h >= opts.stopHeight * 0.6
+			: lastDistance <= stopAt * 1.6);
 		// Times a lost target has been looked for before giving up
 		let recoveries = 0;
 		// Lost for good by the frames: look for it once more where it most likely went. Far ahead, it
@@ -661,13 +667,23 @@ export async function walkTo(deps: WalkDeps, opts: WalkOptions): Promise<WalkRes
 			}
 
 			if (next) {
+				if (next.y + next.h < view.h * 0.97) {
+					tallest = Math.max(tallest, next.h);
+				}
+
 				seenAt = deps.now();
 				lastTurn = undefined;
 				cur = next;
 				target = next;
 				lost = 0;
 				jumped = false;
-			} else if (++lost >= 3 && deps.now() - seenAt >= 350 && lastTurn && !undone) {
+			} else if (++lost >= 3 && deps.now() - seenAt >= 350 && closeBelow(cur)) {
+				// Gone off the bottom of the view while nearly there: walked up to it (a small thing passes
+				// under the camera before its box gets as big as stopHeight asks)
+				await press(keys.forward, false);
+				deps.trace?.({phase: 'arrived-below'});
+				return result(true);
+			} else if (lost >= 3 && deps.now() - seenAt >= 350 && lastTurn && !undone) {
 				// (by time as well as frames: frames can come every few ms, and a game shows a turn ~0.1 s late)
 				// Gone right after a turn: the turn carried it out of view. Turn back and look there
 				await press(keys.forward, false);

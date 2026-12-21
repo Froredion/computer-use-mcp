@@ -35,6 +35,9 @@ const budget = arg('budget', '4');
 mkdirSync(outDir, {recursive: true});
 const resultsPath = join(outDir, 'results.jsonl');
 
+// --train: no detector given; Claude is asked to train one first (train_detector), then do the job
+const train = process.argv.includes('--train');
+const trainPrompt = 'This game has no detector yet: first use train_detector to teach detect and walk_to the cardboard packages, the DROP-OFF counter and the people, wait for it to finish, then do the job with walk_to. ';
 const prompt = 'Roblox Studio is running a first-person play test (the mouse turns the camera; W/A/S/D walk). Cardboard packages are lying around the village. Pick up 3 of them (walk up to a package and press E when the "Pick up" prompt shows) and deliver them at the DROP-OFF counter (walk up to it and press E when "Drop off" shows). Wooden crates are not packages. Tell me "done" once all 3 are delivered. Only work in the play test: don\'t stop it, don\'t use Studio\'s menus or other windows.';
 
 const claude = resolveClaude();
@@ -54,8 +57,10 @@ async function runOne(rep) {
 	mkdirSync(join(runDir, 'work'), {recursive: true});
 	const game = await startGame(join(runDir, 'sim.rbxlx'), {write: (p) => writePlace(p, {mode: 'play', seed})});
 	const env = {COMPUTER_USE_MCP_MEMORY_DIR: join(runDir, 'memory')};
-	if (process.env.COMPUTER_USE_MCP_DETECTOR) {
-		env.COMPUTER_USE_MCP_DETECTOR = process.env.COMPUTER_USE_MCP_DETECTOR;
+	for (const k of ['COMPUTER_USE_MCP_DETECTOR', 'COMPUTER_USE_MCP_TRAINER_PYTHON', 'COMPUTER_USE_MCP_TRAIN_DIR', 'COMPUTER_USE_MCP_WALK_TRACE']) {
+		if (process.env[k]) {
+			env[k] = process.env[k];
+		}
 	}
 
 	const mcpConfig = join(runDir, 'mcp.json');
@@ -64,7 +69,7 @@ async function runOne(rep) {
 	const child = spawn(claude.command, [
 		...claude.prefix,
 		'-p',
-		prompt,
+		train ? trainPrompt + prompt : prompt,
 		'--model',
 		model,
 		'--mcp-config',

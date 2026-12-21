@@ -1,16 +1,23 @@
+/* eslint-disable no-await-in-loop -- game loops wait on the screen step by step */
 /*
  * The game actions: detect (what the local detector sees, as text), walk_to (walk a first-person
  * character to something, steering by the detector every frame) and train_detector (teach a detector
  * a new game: collect frames, have Claude label them, train it with the separate trainer program).
  */
 
-import {appendFileSync, readFileSync, writeFileSync} from 'node:fs';
-import {tmpdir} from 'node:os';
+import {
+	appendFileSync, mkdirSync, readFileSync, writeFileSync,
+} from 'node:fs';
+import {homedir, tmpdir} from 'node:os';
 import {join} from 'node:path';
 import type {CallToolResult} from '@modelcontextprotocol/sdk/types.js';
 import {jsonResult} from '../utils/response.js';
 import {helperCall} from '../utils/perceptionHelper.js';
-import {configuredDetector, type Detection, type Detector} from '../utils/detector.js';
+import sharp from 'sharp';
+import {
+	configuredDetector, resetDetector, type Detection, type Detector,
+} from '../utils/detector.js';
+import {labelAndTrain, parseClasses, type TrainJob} from '../utils/selfTrain.js';
 import {walkTo, reacquire, walkAdvice} from '../utils/walk.js';
 import {gameKey, turn} from '../utils/gameInput.js';
 import {moveRelative} from '../utils/pointer.js';
@@ -169,7 +176,7 @@ async function walk(args: GameArgs, ctx: GameContext): Promise<CallToolResult> {
 			sleep: sleepMs,
 			now: () => performance.now(),
 		}, {
-			cls: text, view: {w: view.w, h: view.h}, near, toward: Boolean(near), towardMs: (duration ?? 5) * 1000, stopAt: distance ?? 5, gain: walkGain, timeoutMs: (timeout ?? 30) * 1000, pickScore: 0.5,
+			cls: text, view: {w: view.w, h: view.h}, near, toward: Boolean(near), towardMs: (duration ?? 5) * 1000, stopAt: distance ?? 5, gain: walkGain, ...(det.info.distance?.[text] ? {} : {stopHeight: det.info.arrive?.[text] ?? 0.3}), timeoutMs: (timeout ?? 30) * 1000, pickScore: 0.5,
 		});
 			// Kept for the next walk only if it's a plausible rate (counts per point), and dropped if unmeasurable
 		const plausible = r.gain !== undefined && Math.abs(r.gain) >= 0.01 && Math.abs(r.gain) <= 2;
@@ -199,10 +206,23 @@ async function walk(args: GameArgs, ctx: GameContext): Promise<CallToolResult> {
 
 			let still = await pressOnce();
 			let appeared = (await readText()).filter((t) => !before.has(t));
-			const presses = still && appeared.length === 0 ? 2 : 1;
-			if (presses === 2) {
+			let presses = 1;
+			// Its height (fraction of the view) where the press is made
+			let arrivedAt = r.box.h / view.h;
+			// A model without a distance fit only guesses when it's close enough: after a press that did
+			// nothing, step a little closer and press again (as a player would)
+			const guessing = !det.info.distance?.[text];
+			while (still && appeared.length === 0 && presses < (guessing ? 4 : 2)) {
+				if (presses >= 2) {
+					await gameKey('w', true);
+					await sleepMs(250);
+					await gameKey('w', false);
+					arrivedAt = Math.max(arrivedAt, (still.h * 1.2) / view.h);
+				}
+
 				await sleepMs(300);
 				still = await pressOnce();
+				presses += 1;
 				appeared = (await readText()).filter((t) => !before.has(t));
 			}
 
@@ -213,6 +233,11 @@ async function walk(args: GameArgs, ctx: GameContext): Promise<CallToolResult> {
 				...(appeared.length > 0 ? {new_text: appeared.slice(0, 6)} : {}),
 				...(still && appeared.length === 0 ? {note: `the ${text} is still there and no new text appeared: fine for a fixed thing (a counter, a door) if the game shows its effect elsewhere; for something to pick up, the press didn't take (try again closer)`} : {}),
 			};
+			// A self-trained model has no distance fit: learn how big the thing looks when a press works there
+			if (guessing) {
+				// Worked: that size; didn't: closer than this next time
+				learnArrival(det, text, !still || appeared.length > 0 ? arrivedAt : Math.min(0.9, arrivedAt * 1.3));
+			}
 		}
 
 		const toShot = (v: number) => Math.round(v / ctx.scale);
@@ -241,6 +266,120 @@ async function walk(args: GameArgs, ctx: GameContext): Promise<CallToolResult> {
 	}
 }
 
+/** Keep the box height (fraction of the view) at which a press worked, in the model's .json, for the next walks. */
+function learnArrival(det: Detector, cls: string, h: number): void {
+	const prev = det.info.arrive?.[cls];
+	det.info.arrive = {...det.info.arrive, [cls]: Math.round((prev === undefined ? h : (prev * 0.7) + (h * 0.3)) * 1000) / 1000};
+	const path = process.env.COMPUTER_USE_MCP_DETECTOR?.replace(/\.onnx$/i, '.json');
+	if (path) {
+		try {
+			writeFileSync(path, JSON.stringify(det.info, undefined, 1));
+		} catch {}
+	}
+}
+
+let job: TrainJob | undefined;
+
+/** Turn, walk and step aside around the game, saving a frame of its view after each move. */
+async function collectFrames(view: Rect, dir: string, seconds: number): Promise<{files: string[]; size: {w: number; h: number}}> {
+	const files: string[] = [];
+	let size = {w: 0, h: 0};
+	const end = Date.now() + (seconds * 1000);
+	// About a quarter of the view a turn, if walk_to has measured the turn rate; else a modest step
+	const step = walkGain ? Math.round(view.w * 0.25 * walkGain) : 90;
+	const hold = async (key: string, ms: number) => {
+		await gameKey(key, true);
+		await sleepMs(ms);
+		await gameKey(key, false);
+	};
+
+	try {
+		for (let i = 0; Date.now() < end; i++) {
+			await sleepMs(160);
+			const t = await helperCall<{w: number; h: number; rgb: string}>('thumb', {...view, maxw: 1280, rgb: true});
+			size = {w: t.w, h: t.h};
+			const file = `f-${String(i).padStart(4, '0')}.jpg`;
+			await sharp(Buffer.from(t.rgb, 'base64'), {raw: {width: t.w, height: t.h, channels: 3}}).jpeg({quality: 85}).toFile(join(dir, file));
+			files.push(file);
+			const move = i % 12;
+			await (move === 11 ? hold('w', 1500) : (move === 5 ? hold(i % 24 < 12 ? 'a' : 'd', 600) : turn(step, 0)));
+		}
+	} finally {
+		for (const k of ['w', 'a', 'd']) {
+			await gameKey(k, false);
+		}
+	}
+
+	return {files, size};
+}
+
+function jobStatus(j: TrainJob): Record<string, unknown> {
+	return {
+		phase: j.phase,
+		classes: j.classes,
+		frames: j.frames,
+		labelled: j.labelled,
+		boxes: j.boxes,
+		label_cost_usd: Math.round(j.cost_usd * 100) / 100,
+		...(j.epoch === undefined ? {} : {epoch: `${j.epoch}/${j.epochs}`, map50: j.map50}),
+		...(j.model ? {model: j.model} : {}),
+		...(j.error ? {error: j.error} : {}),
+		minutes: Math.round(((j.finished ?? Date.now()) - j.started) / 6000) / 10,
+	};
+}
+
+async function trainDetector(args: GameArgs, ctx: GameContext): Promise<CallToolResult> {
+	// Without text: how the training is going (waiting up to timeout s for it to finish)
+	if (!args.text) {
+		if (!job) {
+			throw new Error('No training has been started: call train_detector with text (the things to learn)');
+		}
+
+		const until = Date.now() + ((args.timeout ?? 0) * 1000);
+		while ((job.phase === 'labelling' || job.phase === 'training') && Date.now() < until) {
+			await sleepMs(2000);
+		}
+
+		if (job.phase === 'done' && job.model && process.env.COMPUTER_USE_MCP_DETECTOR !== job.model) {
+			// Use it from now on
+			process.env.COMPUTER_USE_MCP_DETECTOR = job.model;
+			resetDetector();
+		}
+
+		return jsonResult({
+			...jobStatus(job),
+			...(job.phase === 'done' ? {next: `detect and walk_to now use it (classes: ${job.classes.join(', ')}). It knows no distances yet: walk_to stops when the thing is about a third of the view tall, and learns the right size from each press that works`} : {}),
+			...(job.phase === 'labelling' || job.phase === 'training' ? {next: 'still going: call train_detector again (timeout up to 120 s waits for it), or carry on with other work meanwhile'} : {}),
+		});
+	}
+
+	const python = process.env.COMPUTER_USE_MCP_TRAINER_PYTHON;
+	if (!python) {
+		throw new Error('train_detector needs COMPUTER_USE_MCP_TRAINER_PYTHON: a Python with ultralytics (see trainer/README.md)');
+	}
+
+	if (job && (job.phase === 'labelling' || job.phase === 'training')) {
+		throw new Error('A training is already running: call train_detector without text to see how it is going');
+	}
+
+	const specs = parseClasses(args.text);
+	const root = process.env.COMPUTER_USE_MCP_TRAIN_DIR ?? join(homedir(), '.computer-use-mcp', 'detectors');
+	const dir = join(root, `${specs.map((c) => c.name).join('-').slice(0, 40)}-${new Date().toISOString().replaceAll(/[:.]/g, '-')}`);
+	mkdirSync(join(dir, 'frames'), {recursive: true});
+	const view = await ctx.view();
+	const {files, size} = await collectFrames(view, join(dir, 'frames'), Math.min(300, Math.max(20, args.duration ?? 60)));
+	job = {
+		name: dir.split('/').pop()!, dir, classes: specs.map((c) => c.name), phase: 'labelling', frames: files.length, labelled: 0, boxes: 0, cost_usd: 0, epochs: 15, started: Date.now(),
+	};
+	// In the background: labelling and training take minutes, and need no screen
+	void labelAndTrain(job, files, specs, size, {python, ...(process.env.COMPUTER_USE_MCP_CLAUDE ? {claude: process.env.COMPUTER_USE_MCP_CLAUDE} : {})});
+	return jsonResult({
+		...jobStatus(job),
+		dir,
+		next: `collected ${files.length} frames of the game; Claude is labelling them and the trainer then trains on them, about ${Math.ceil(files.length / 40) + 4} minutes in all, in the background. Call train_detector without text to see how it is going (timeout: seconds to wait for it); detect and walk_to use the new model once it says done`,
+	});
+}
+
 export async function gameAction(action: 'detect' | 'walk_to' | 'train_detector', args: GameArgs, ctx: GameContext): Promise<CallToolResult> {
 	if (action === 'detect') {
 		return detect(ctx);
@@ -250,5 +389,5 @@ export async function gameAction(action: 'detect' | 'walk_to' | 'train_detector'
 		return walk(args, ctx);
 	}
 
-	throw new Error('train_detector is not available yet');
+	return trainDetector(args, ctx);
 }

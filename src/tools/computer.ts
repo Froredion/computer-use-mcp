@@ -150,9 +150,9 @@ const ActionEnum = z.enum([
 	'train_detector',
 ]);
 
-/** A local object detector is configured (COMPUTER_USE_MCP_DETECTOR): detect and walk_to are offered. */
+/** A local object detector is configured (COMPUTER_USE_MCP_DETECTOR), or can be trained: detect and walk_to are offered. */
 export function detectorOn(): boolean {
-	return Boolean(process.env.COMPUTER_USE_MCP_DETECTOR);
+	return Boolean(process.env.COMPUTER_USE_MCP_DETECTOR ?? process.env.COMPUTER_USE_MCP_TRAINER_PYTHON);
 }
 
 const perceptionActions = new Set(['ui_tree', 'find', 'click_text', 'wait_for', 'pixel', 'focus_app']);
@@ -181,7 +181,10 @@ const actionDescription = `The action:
 ui_tree, find, click_text, wait_for, pixel and focus_app work on macOS and Windows.${detectorOn()
 	? `
 * detect: what the game shows, as text: each object the local detector knows (class, box, centre, rough distance), in milliseconds, no screenshot
-* walk_to (text: a class, e.g. "package"; coordinate: which one, else the nearest; distance: stop this close, default 5; press: a key to press on arrival, e.g. "e"; timeout s, default 30): walks a first-person character there by itself, steering by the detector every frame (turns to it, holds forward, steps around obstacles, follows it if it moves) and returns when it arrives or can't. One call instead of many screenshots and turns. When none is in sight, give coordinate as where it probably is (a gap between buildings, down a street): it walks toward that spot for duration s (default 5), taking the first one that comes into view. On arrival with press, it reports whether the thing is gone and any text that newly appeared (a game's "Delivered!"). In run_script, walk_to steps chain a whole errand in one call (a failed walk stops the script)`
+* walk_to (text: a class, e.g. "package"; coordinate: which one, else the nearest; distance: stop this close, default 5; press: a key to press on arrival, e.g. "e"; timeout s, default 30): walks a first-person character there by itself, steering by the detector every frame (turns to it, holds forward, steps around obstacles, follows it if it moves) and returns when it arrives or can't. One call instead of many screenshots and turns. When none is in sight, give coordinate as where it probably is (a gap between buildings, down a street): it walks toward that spot for duration s (default 5), taking the first one that comes into view. On arrival with press, it reports whether the thing is gone and any text that newly appeared (a game's "Delivered!"). In run_script, walk_to steps chain a whole errand in one call (a failed walk stops the script)${process.env.COMPUTER_USE_MCP_TRAINER_PYTHON
+	? `
+* train_detector (text: the things to learn, "name: what it looks like" separated by ";", e.g. "package: a brown cardboard box with tape, not the wooden crates; counter: the DROP-OFF stall"; duration s of looking around, default 60): teaches detect and walk_to a game they don't know yet, or new things in it. It turns and walks around the game saving frames (have the game in front, mouse captured), then in the background Claude labels them and a small model trains, a few minutes; call it again without text to see how it's going (timeout s waits). Once it says done, detect and walk_to use the new model`
+	: ''}`
 	: ''}`;
 
 const sequenceDescription = `For run_sequence, when input must be timed or simultaneous (walk while turning a camera, hold keys for exact times, a combo held during a drag): {"tracks": [[step, ...], ...]}. Tracks start together at t=0; a track's steps run in order. Steps: key, key_down, key_up, hold_key (text, duration), type (text), click (button?, coordinate?, count?), mouse_down / mouse_up (button?, coordinate?), mouse_move (coordinate, duration?), mouse_move_relative (offset, duration?), drag (button?, start_coordinate?, coordinate, duration?), scroll (text "down:600", coordinate?, duration?), wait (duration). Seconds and screenshot pixels; max 60 s; held keys and buttons are released at the end.
@@ -271,7 +274,7 @@ export function registerComputer(server: McpServer, memory = new MemoryStore(), 
 				text: z.string().optional().describe('Text to type, keys to press, or for find/click_text/wait_for the text to look for (case-insensitive; exact beats prefix beats contains)'),
 				start_coordinate: coordinateSchema.optional().describe('Where a *_click_drag starts (default: the cursor)'),
 				offset: z.array(z.number()).length(2).optional().describe('(dx, dy): for mouse_move_relative; for click_text, click this far from the match\'s centre'),
-				duration: z.number().positive().max(10).optional().describe('Seconds, for hold_key and wait'),
+				duration: z.number().positive().max(300).optional().describe('Seconds: hold_key and wait (max 10), walk_to toward a spot, train_detector (looking around)'),
 				// Loose here to keep the tool definition short; the handler checks the full schemas
 				sequence: z.object({tracks: z.array(z.array(z.looseObject({action: z.enum(stepActions)})))}).optional().describe(sequenceDescription),
 				script: z.array(z.looseObject({action: z.enum(scriptActions)})).optional().describe(scriptDescription),
@@ -533,6 +536,10 @@ async function performAction(args: ActionArgs, space: ScreenSpace, show: Present
 
 	if (perceptionActions.has(action)) {
 		assertPerceptionSupported();
+	}
+
+	if ((action === 'hold_key' || action === 'wait') && (duration ?? 0) > 10) {
+		throw new Error(`${action}: duration is at most 10 s`);
 	}
 
 	if (absolutePointerActions.has(action) && (coordinate || action === 'click_text')) {

@@ -21,7 +21,7 @@ export type Detection = {
 	cls: string; score: number; x: number; y: number; w: number; h: number;
 };
 
-export type DetectorInfo = {input: [number, number]; classes: string[]; distance?: Record<string, number>; distance_w?: Record<string, number>};
+export type DetectorInfo = {input: [number, number]; classes: string[]; arrive?: Record<string, number>; distance?: Record<string, number>; distance_w?: Record<string, number>};
 
 type Session = {
 	inputNames: readonly string[];
@@ -199,6 +199,11 @@ export function overlap(p: {x: number; y: number; w: number; h: number}, q: {x: 
 
 let shared: Promise<Detector> | undefined;
 /** The configured detector (COMPUTER_USE_MCP_DETECTOR), loaded once; undefined when none is set. */
+/** Forget the loaded detector, so the next use loads COMPUTER_USE_MCP_DETECTOR again (a newly trained one). */
+export function resetDetector(): void {
+	shared = undefined;
+}
+
 export async function configuredDetector(): Promise<Detector | undefined> {
 	const path = process.env.COMPUTER_USE_MCP_DETECTOR;
 	if (!path) {
