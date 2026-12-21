@@ -86,14 +86,16 @@ for (let launch = 0; launch < launches; launch++) {
 						const r = await call({
 							action: 'walk_to', text: cls, press: 'e', distance: cls === 'counter' ? 8 : 4,
 						});
+						// How far the nearest real one is now: a walk that "arrived" but did nothing stopped at a lookalike, or the key didn't take
+						const near = game.last('state')?.[`near${cls}`];
 						await sleep(400);
 						const after = {pickups: events('pickup').length, delivers: events('deliver').length};
 						const worked = cls === 'package' ? after.pickups > before.pickups : after.delivers > before.delivers;
 						const rec = {
-							seed, round, cls, i, attempt, worked, visible, ok: r.ok, error: r.error, distance: r.distance, seconds: r.seconds, call_ms: r.call_ms, frames: r.frames, sidesteps: r.sidesteps, searched_turns: r.searched_turns, pressed: r.pressed,
+							seed, round, cls, i, attempt, worked, visible, near, ok: r.ok, error: r.error, distance: r.distance, seconds: r.seconds, call_ms: r.call_ms, frames: r.frames, sidesteps: r.sidesteps, searched_turns: r.searched_turns, pressed: r.pressed,
 						};
 						appendFileSync(results, `${JSON.stringify(rec)}\n`);
-						console.log(`seed ${seed} round ${round} ${cls} #${i + 1} try ${attempt + 1}${visible ? '' : ' (out of sight)'}: ${worked ? 'WORKED' : 'no'} (${r.ok ? 'arrived' : r.error}) ${r.seconds ?? '?'} s, ${r.frames ?? '?'} frames`);
+						console.log(`seed ${seed} round ${round} ${cls} #${i + 1} try ${attempt + 1}${visible ? '' : ' (out of sight)'}: ${worked ? 'WORKED' : 'no'} (${r.ok ? `arrived, nearest ${cls} ${near}` : r.error}) ${r.seconds ?? '?'} s, ${r.frames ?? '?'} frames`);
 						if (worked) {
 							break;
 						}

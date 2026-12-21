@@ -345,6 +345,19 @@ local function inSight(tag)
 	end
 	return n
 end
+-- How far the nearest of a tag is (studs), to tell a walk that stopped at a lookalike
+local function nearest(tag)
+	local best = 999
+	local root = player.Character and player.Character:FindFirstChild("HumanoidRootPart")
+	if not root then return best end
+	for _, o in CS:GetTagged(tag) do
+		if o:IsDescendantOf(workspace) then
+			local v = o:GetPivot().Position - root.Position
+			best = math.min(best, Vector3.new(v.X, 0, v.Z).Magnitude)
+		end
+	end
+	return best
+end
 local function state()
 	local _, yaw, _ = cam.CFrame:ToEulerAnglesYXZ()
 	local pitch = math.asin(cam.CFrame.LookVector.Y)
@@ -352,9 +365,9 @@ local function state()
 	local m = UIS:GetMouseLocation()
 	local root = player.Character and player.Character:FindFirstChild("HumanoidRootPart")
 	local p = root and root.Position or Vector3.zero
-	return string.format("state yaw=%.3f pitch=%.3f dx=%d dy=%d n=%d vp=%dx%d mouse=%d,%d lock=%d x=%.1f z=%.1f carried=%d delivered=%d packages=%d seepackage=%d seecounter=%d",
+	return string.format("state yaw=%.3f pitch=%.3f dx=%d dy=%d n=%d vp=%dx%d mouse=%d,%d lock=%d x=%.1f z=%.1f carried=%d delivered=%d packages=%d seepackage=%d seecounter=%d nearpackage=%.0f nearcounter=%.0f",
 		math.deg(yaw), math.deg(pitch), sumX, sumY, moves, vp.X, vp.Y, m.X, m.Y, UIS.MouseBehavior.Value, p.X, p.Z,
-		player:GetAttribute("Carried") or 0, player:GetAttribute("Delivered") or 0, #workspace.Packages:GetChildren(), inSight("package"), inSight("counter"))
+		player:GetAttribute("Carried") or 0, player:GetAttribute("Delivered") or 0, #workspace.Packages:GetChildren(), inSight("package"), inSight("counter"), nearest("package"), nearest("counter"))
 end
 player.CharacterAdded:Wait()
 task.wait(0.5)

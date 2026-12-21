@@ -848,9 +848,11 @@ async function performAction(args: ActionArgs, space: ScreenSpace, show: Present
 				// Down to 0.3, to follow a far target through frames where it scores low; a new target is only
 				// chosen at 0.5 and up (a game's own pointer or crosshair can look a little like something)
 				look: async () => (await detectIn(det, view, 0.3)).dets,
-				trace: traceFile ? (f) => {
-					appendFileSync(traceFile, `${JSON.stringify({walk: walkId, cls: text, ...f})}\n`);
-				} : undefined,
+				trace: traceFile
+					? (f) => {
+						appendFileSync(traceFile, `${JSON.stringify({walk: walkId, cls: text, ...f})}\n`);
+					}
+					: undefined,
 				distance: (d) => det.distance(d, view.h, view.w),
 				turn,
 				key: gameKey,
@@ -870,13 +872,25 @@ async function performAction(args: ActionArgs, space: ScreenSpace, show: Present
 			// On arrival, press the key (to interact) and say whether the object is still there after
 			let pressed: Record<string, unknown> | undefined;
 			if (r.ok && press && r.box) {
-				await gameKey(press, true);
-				await sleepMs(60);
-				await gameKey(press, false);
-				await sleepMs(350);
-				const after = (await detectIn(det, view)).dets;
-				const still = reacquire(after, text, r.box);
-				pressed = {key: press, [`${text}_still_there`]: Boolean(still)};
+				// A game may not take the key the moment the character stops (its prompt is still
+				// appearing): if the thing is still there, once more after a moment
+				const pressOnce = async () => {
+					await gameKey(press, true);
+					await sleepMs(60);
+					await gameKey(press, false);
+					await sleepMs(350);
+					return reacquire((await detectIn(det, view)).dets, text, r.box!);
+				};
+
+				let still = await pressOnce();
+				let presses = 1;
+				if (still) {
+					await sleepMs(300);
+					still = await pressOnce();
+					presses = 2;
+				}
+
+				pressed = {key: press, times: presses, [`${text}_still_there`]: Boolean(still)};
 			}
 
 			const toShot = (v: number) => Math.round(v / scale);
