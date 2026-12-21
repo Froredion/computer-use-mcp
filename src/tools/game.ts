@@ -185,7 +185,13 @@ async function walk(args: GameArgs, ctx: GameContext): Promise<CallToolResult> {
 		walkGain = r.reason?.includes('measure how far') ? undefined : (plausible ? r.gain : walkGain);
 		// On arrival, press the key (to interact) and say whether the object is still there after
 		let pressed: Record<string, unknown> | undefined;
-		if (r.ok && press && r.box) {
+		const guessing = !det.info.distance?.[text];
+		// A self-trained model often drops a thing in the last steps (it saw few close-ups): lost right
+		// ahead and low in the view, it's probably within reach. Press there, and count it reached if the
+		// press brings up new text
+		const lostClose = Boolean(!r.ok && press && guessing && r.box && r.reason === `lost sight of the ${text}`
+			&& Math.abs(r.box.x + (r.box.w / 2) - (view.w / 2)) < view.w * 0.2 && r.box.y + (r.box.h / 2) > view.h * 0.4);
+		if ((r.ok || lostClose) && press && r.box) {
 			// Text before the press, to tell what it brought up ("Delivered!"); if the thing is still there and
 			// nothing appeared, once more after a moment (a game may not take the key the moment it stops)
 			const readText = async () => {
@@ -213,13 +219,15 @@ async function walk(args: GameArgs, ctx: GameContext): Promise<CallToolResult> {
 			let arrivedAt = r.box.h / view.h;
 			// A model without a distance fit only guesses when it's close enough: after a press that did
 			// nothing, step a little closer and press again (as a player would)
-			const guessing = !det.info.distance?.[text];
-			while (still && appeared.length === 0 && presses < (guessing ? 4 : 2)) {
+			const pressLimit = lostClose ? 3 : (guessing ? 4 : 2);
+			// (lost close: the detector can't say whether it's still there, so only text tells)
+			const unsure = () => Boolean(still) || lostClose;
+			while (unsure() && appeared.length === 0 && presses < pressLimit) {
 				if (presses >= 2) {
 					await gameKey('w', true);
 					await sleepMs(250);
 					await gameKey('w', false);
-					arrivedAt = Math.max(arrivedAt, (still.h * 1.2) / view.h);
+					arrivedAt = Math.max(arrivedAt, ((still ?? r.box).h * 1.2) / view.h);
 				}
 
 				await sleepMs(300);
@@ -228,7 +236,15 @@ async function walk(args: GameArgs, ctx: GameContext): Promise<CallToolResult> {
 				appeared = (await readText()).filter((t) => !before.has(t));
 			}
 
+			if (lostClose) {
+				r.ok = appeared.length > 0;
+				if (r.ok) {
+					delete r.reason;
+				}
+			}
+
 			pressed = {
+				...(lostClose ? {after_losing_sight: true} : {}),
 				key: press,
 				times: presses,
 				[`${text}_gone`]: !still,
@@ -236,7 +252,7 @@ async function walk(args: GameArgs, ctx: GameContext): Promise<CallToolResult> {
 				...(still && appeared.length === 0 ? {note: `the ${text} is still there and no new text appeared: fine for a fixed thing (a counter, a door) if the game shows its effect elsewhere; for something to pick up, the press didn't take (try again closer)`} : {}),
 			};
 			// A self-trained model has no distance fit: learn how big the thing looks when a press works there
-			if (guessing) {
+			if (guessing && (!lostClose || r.ok)) {
 				// Worked: that size; didn't: closer than this next time
 				learnArrival(det, text, !still || appeared.length > 0 ? arrivedAt : Math.min(0.9, arrivedAt * 1.3));
 			}
@@ -354,7 +370,7 @@ async function trainDetector(args: GameArgs, ctx: GameContext): Promise<CallTool
 		const weak = job.classes.filter((k) => (job!.map50_by_class?.[k] ?? 0) < 0.7 || (job!.boxes_by_class?.[k] ?? 0) < 100);
 		return jsonResult({
 			...jobStatus(job),
-			...(job.phase === 'done' && weak.length > 0 ? {weak: `${weak.join(', ')} came out weak (few examples: ${weak.map((k) => `${k} ${job!.boxes_by_class?.[k] ?? 0} boxes`).join(', ')}). To improve, go where they're in view (walk_to toward them, or turn to face them) and call train_detector again with the same text: it adds the new frames to these and trains again`} : {}),
+			...(job.phase === 'done' && weak.length > 0 ? {weak: `${weak.join(', ')} came out weak (few examples: ${weak.map((k) => `${k} ${job!.boxes_by_class?.[k] ?? 0} boxes`).join(', ')}). Walks to them will often lose sight of them. Do this before the job, it pays back in walks that work: go where they're in view (walk to them, or turn to face them), then call train_detector again with the same text (duration 60): it adds the new frames to these and trains again, a few minutes`} : {}),
 			...(job.phase === 'done' ? {next: `detect and walk_to now use it (classes: ${job.classes.join(', ')}). It knows no distances yet: walk_to stops when the thing is about a third of the view tall, and learns the right size from each press that works`} : {}),
 			...(job.phase === 'labelling' || job.phase === 'training' ? {next: 'still going: call train_detector again (timeout up to 120 s waits for it), or carry on with other work meanwhile'} : {}),
 		});
@@ -376,7 +392,7 @@ async function trainDetector(args: GameArgs, ctx: GameContext): Promise<CallTool
 	// Builds on the last training of the same things: its frames and labels come along
 	const earlier = carryOver(root, dir, specs.map((c) => c.name));
 	const view = await ctx.view();
-	const {files, size} = await collectFrames(view, join(dir, 'frames'), Math.min(300, Math.max(20, args.duration ?? 60)));
+	const {files, size} = await collectFrames(view, join(dir, 'frames'), Math.min(300, Math.max(20, args.duration ?? 120)));
 	job = {
 		name: dir.split('/').pop()!, dir, classes: specs.map((c) => c.name), phase: 'labelling', frames: files.length + earlier, labelled: earlier, boxes: 0, cost_usd: 0, epochs: 15, started: Date.now(),
 	};
