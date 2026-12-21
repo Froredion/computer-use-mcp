@@ -294,7 +294,9 @@ export async function walkTo(deps: WalkDeps, opts: WalkOptions): Promise<WalkRes
 				const moved = before.x - centre(now).x;
 				ref = now;
 				calibrated = now;
-				if (Math.abs(moved) >= 10) {
+				// A rate far outside any game's (a frame from before the turn, or a different thing matched)
+				// isn't kept: turn more and measure again
+				if (Math.abs(moved) >= 10 && Math.abs(counts / moved) >= 0.01 && Math.abs(counts / moved) <= 2) {
 					gain = counts / moved;
 					return true;
 				}
@@ -409,7 +411,7 @@ export async function walkTo(deps: WalkDeps, opts: WalkOptions): Promise<WalkRes
 			const ex = c.x - (view.w / 2);
 			const ey = c.y - (view.h * 0.58);
 			// A look waits for a frame newer than itself anyway (with a frame stream, a few ms)
-		let waitMs = 0;
+			let waitMs = 0;
 			if (lost === 0) {
 				// Steer only on a fresh sighting (turning on a stale box keeps turning past the target),
 				// proportional and damped; the prediction of where the turn moves it stands until it's seen
@@ -529,7 +531,7 @@ export async function walkTo(deps: WalkDeps, opts: WalkOptions): Promise<WalkRes
 			// Where its motion says it is now, with more room the longer since it was seen
 			const dt = deps.now() - seenAt;
 			const pred = {...expected, x: expected.x + (vel.x * dt), y: expected.y + (vel.y * dt)};
-			const room = slack + (Math.hypot(vel.x, vel.y) * dt * 0.5) + (lost * view.w * 0.02);
+			const room = slack + (Math.hypot(vel.x, vel.y) * dt * 0.5) + (lost > 0 ? dt / 1000 * view.w * 0.15 : 0);
 			const next = track(world, cls, pred, room) ?? track(world, cls, expected, slack) ?? track(world, cls, prev)
 				?? (lost >= 2 ? track(world, cls, pred, room + (view.w * 0.12)) : undefined)
 				?? (jumped ? reacquire(dets.filter((d) => d.score >= pickScore && !maybeHud(d)), cls, prev) : undefined);
@@ -567,7 +569,8 @@ export async function walkTo(deps: WalkDeps, opts: WalkOptions): Promise<WalkRes
 				target = next;
 				lost = 0;
 				jumped = false;
-			} else if (++lost === 3 && lastTurn && !undone) {
+			} else if (++lost >= 3 && deps.now() - seenAt >= 350 && lastTurn && !undone) {
+				// (by time as well as frames: frames can come every few ms, and a game shows a turn ~0.1 s late)
 				// Gone right after a turn: the turn carried it out of view. Turn back and look there
 				await press(keys.forward, false);
 				await turn(-lastTurn.dx, -lastTurn.dy);
@@ -577,7 +580,7 @@ export async function walkTo(deps: WalkDeps, opts: WalkOptions): Promise<WalkRes
 				slack = view.w * 0.15;
 				g *= 0.6;
 				gain = g;
-			} else if (lost >= 8) {
+			} else if (lost >= 8 && deps.now() - seenAt >= 1200) {
 				await press(keys.forward, false);
 				return result(false, `lost sight of the ${cls}`);
 			}

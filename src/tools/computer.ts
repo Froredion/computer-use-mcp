@@ -900,7 +900,8 @@ async function performAction(args: ActionArgs, space: ScreenSpace, show: Present
 				}, {
 					cls: text, view: {w: view.w, h: view.h}, near, stopAt: distance ?? 5, gain: walkGain, timeoutMs: (timeout ?? 30) * 1000, pickScore: 0.5,
 				});
-				if (r.gain !== undefined) {
+				// Kept for the next walk only if it's a plausible rate (counts per point)
+				if (r.gain !== undefined && Math.abs(r.gain) >= 0.01 && Math.abs(r.gain) <= 2) {
 					walkGain = r.gain;
 				}
 
