@@ -32,8 +32,7 @@ export function parseClasses(text: string): ClassSpec[] {
 }
 
 export function labelPrompt(files: string[], classes: ClassSpec[], size: {w: number; h: number}): string {
-	return `Read each of these images (frames of a game, ${size.w}x${size.h} pixels each):
-${files.map((f) => `- ${f}`).join('\n')}
+	return `Above are frames of a game, ${size.w}x${size.h} pixels each, each after its file name: ${files.join(', ')}.
 In each, find every visible object of these kinds, however small or far, and give its bounding box in pixels of that ${size.w}x${size.h} image (left, top, right, bottom; the whole object, tight):
 ${classes.map((c) => `- ${c.name}${c.description ? `: ${c.description}` : ''}`).join('\n')}
 Answer with JSON only: an object keyed by the image's file name (without folder), each an array like [{"class": "${classes[0]!.name}", "box": [600, 280, 680, 330]}]. No other text.`;
@@ -103,18 +102,23 @@ export function trainerScript(): string {
 	throw new Error('trainer/train.py not found beside the server');
 }
 
-type Run = (cmd: string, args: string[], opts: {cwd: string; onLine?: (line: string) => void}) => Promise<{code: number; out: string; err: string}>;
+type Run = (cmd: string, args: string[], opts: {cwd: string; input?: string; onLine?: (line: string) => void}) => Promise<{code: number; out: string; err: string}>;
 
-const run: Run = async (cmd, args, {cwd, onLine}) => new Promise((resolve) => {
+const run: Run = async (cmd, args, {cwd, input, onLine}) => new Promise((resolve) => {
 	// Not inside this session's Claude Code: a nested CLI started from it would think it is
 	const env = {...process.env};
 	delete env.CLAUDECODE;
 	delete env.CLAUDE_CODE_ENTRYPOINT;
-	const child = spawn(cmd, args, {cwd, env, stdio: ['ignore', 'pipe', 'pipe']});
+	const child = spawn(cmd, args, {cwd, env, stdio: [input === undefined ? 'ignore' : 'pipe', 'pipe', 'pipe']});
+	if (input !== undefined) {
+		child.stdin!.on('error', () => undefined);
+		child.stdin!.end(input);
+	}
+
 	let out = '';
 	let err = '';
 	let partial = '';
-	child.stdout.on('data', (d: Buffer) => {
+	child.stdout!.on('data', (d: Buffer) => {
 		out += d.toString();
 		partial += d.toString();
 		const lines = partial.split('\n');
@@ -123,7 +127,7 @@ const run: Run = async (cmd, args, {cwd, onLine}) => new Promise((resolve) => {
 			onLine?.(l);
 		}
 	});
-	child.stderr.on('data', (d: Buffer) => {
+	child.stderr!.on('data', (d: Buffer) => {
 		err = (err + d.toString()).slice(-4000);
 	});
 	child.on('error', (e) => {
@@ -162,31 +166,42 @@ export async function labelAndTrain(job: TrainJob, files: string[], specs: Class
 
 		let failures = 0;
 		const labelChunk = async (chunk: string[]) => {
+			// The frames go in the message itself (one turn, no tools): reading them one by one with the Read
+			// tool takes a turn each, and every turn re-sends all read so far (about 15 times the cost)
+			const content = chunk.flatMap((f) => [
+				{type: 'text', text: f},
+				{type: 'image', source: {type: 'base64', media_type: 'image/jpeg', data: readFileSync(join(framesDir, f)).toString('base64')}},
+			]);
+			content.push({type: 'text', text: labelPrompt(chunk, specs, size)});
 			const r = await exec(opts.claude ?? 'claude', [
 				'-p',
-				labelPrompt(chunk, specs, size),
+				'--input-format',
+				'stream-json',
+				'--output-format',
+				'stream-json',
+				'--verbose',
 				'--model',
 				opts.model ?? 'claude-sonnet-5-5',
 				'--tools',
-				'Read',
-				'--allowedTools',
-				'Read',
+				'',
 				'--setting-sources',
 				'project',
 				'--no-session-persistence',
-				'--output-format',
-				'json',
-			], {cwd: framesDir});
-			let answer = '';
-			try {
-				const o = JSON.parse(r.out) as {result?: string; total_cost_usd?: number};
-				answer = o.result ?? '';
-				job.cost_usd += o.total_cost_usd ?? 0;
-			} catch {
+			], {cwd: framesDir, input: `${JSON.stringify({type: 'user', message: {role: 'user', content}})}\n`});
+			const result = r.out.split('\n').map((l) => {
+				try {
+					return JSON.parse(l) as {type?: string; result?: string; total_cost_usd?: number};
+				} catch {
+					return {};
+				}
+			}).findLast((e) => e.type === 'result');
+			if (!result) {
 				failures += 1;
 				return;
 			}
 
+			const answer = result.result ?? '';
+			job.cost_usd += result.total_cost_usd ?? 0;
 			for (const [image, boxes] of parseLabels(answer, chunk, job.classes)) {
 				appendFileSync(labelsPath, `${JSON.stringify({image, boxes})}\n`);
 				job.labelled += 1;

@@ -48,9 +48,11 @@ for split in ('train', 'val'):
     os.makedirs(os.path.join(ds, 'images', split))
     os.makedirs(os.path.join(ds, 'labels', split))
 rows.sort(key=lambda r: r['image'])
+run = max(1, min(12, len(rows) // 40))
+held = {i for i in range(len(rows)) if (i // run) % 10 == 9} or set(range(len(rows) - max(2, len(rows) // 10), len(rows)))
 boxes = 0
 for i, r in enumerate(rows):
-    split = 'val' if (i // 12) % 10 == 9 else 'train'
+    split = 'val' if i in held else 'train'
     src = os.path.join(a.frames, r['image'])
     with Image.open(src) as im:
         w, h = im.size

@@ -40,6 +40,11 @@ describe('labelAndTrain', () => {
 	const specs = parseClasses('package: a box');
 	const newJob = (): TrainJob => {
 		const dir = mkdtempSync(join(tmpdir(), 'selftrain-'));
+		mkdirSync(join(dir, 'frames'));
+		for (const f of files) {
+			writeFileSync(join(dir, 'frames', f), 'jpg');
+		}
+
 		return {
 			name: 'x', dir, classes: ['package'], phase: 'labelling', frames: files.length, labelled: 0, boxes: 0, cost_usd: 0, epochs: 15, started: Date.now(),
 		};
@@ -50,12 +55,12 @@ describe('labelAndTrain', () => {
 		const calls: string[] = [];
 		await labelAndTrain(job, files, specs, {w: 1280, h: 590}, {
 			python: 'py',
-			async run(cmd, args, {onLine}) {
+			async run(cmd, _args, {input, onLine}) {
 				calls.push(cmd);
 				if (cmd === 'claude') {
-					const asked = files.filter((f) => args[1]!.includes(f));
+					const asked = files.filter((f) => input!.includes(`"text":"${f}"`));
 					const result = JSON.stringify(Object.fromEntries(asked.map((f) => [f, [{class: 'package', box: [0, 0, 10, 10]}]])));
-					return {code: 0, out: JSON.stringify({result, total_cost_usd: 0.1}), err: ''};
+					return {code: 0, out: `{"type":"system"}\n${JSON.stringify({type: 'result', result, total_cost_usd: 0.1})}\n`, err: ''};
 				}
 
 				onLine?.('Ultralytics noise');
@@ -87,10 +92,10 @@ describe('labelAndTrain', () => {
 		const job = newJob();
 		await labelAndTrain(job, files, specs, {w: 1280, h: 590}, {
 			python: 'py',
-			async run(cmd, args, {onLine}) {
+			async run(cmd, _args, {input, onLine}) {
 				if (cmd === 'claude') {
-					const asked = files.filter((f) => args[1]!.includes(f));
-					return {code: 0, out: JSON.stringify({result: JSON.stringify(Object.fromEntries(asked.map((f) => [f, []])))}), err: ''};
+					const asked = files.filter((f) => input!.includes(`"text":"${f}"`));
+					return {code: 0, out: JSON.stringify({type: 'result', result: JSON.stringify(Object.fromEntries(asked.map((f) => [f, []])))}), err: ''};
 				}
 
 				onLine?.('{"stage": "error", "error": "No module named ultralytics"}');
