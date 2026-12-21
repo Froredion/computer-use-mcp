@@ -49,7 +49,7 @@ import {toScreenshotBox} from '../utils/perception.js';
 import {overlay, overlaySettings} from '../utils/overlay.js';
 import {Presenter} from '../utils/presenter.js';
 import {configuredDetector, type Detection, type Detector} from '../utils/detector.js';
-import {walkTo, reacquire} from '../utils/walk.js';
+import {walkTo, reacquire, walkAdvice} from '../utils/walk.js';
 import {gameKey, turn} from '../utils/gameInput.js';
 import {
 	demoPaceMs, defaultHoldMs, maxHoldMs, maxPaceMs, narrate, outcomeCaption, paceSettings, plainError, type PaceSettings,
@@ -905,16 +905,12 @@ async function performAction(args: ActionArgs, space: ScreenSpace, show: Present
 					walkGain = r.gain;
 				}
 
-				if (!r.ok && (r.reason ?? '').includes('measure how far')) {
-					walkGain = undefined;
-				}
-
+				walkGain = r.reason?.includes('measure how far') ? undefined : walkGain;
 				// On arrival, press the key (to interact) and say whether the object is still there after
 				let pressed: Record<string, unknown> | undefined;
 				if (r.ok && press && r.box) {
-				// A game may not take the key the moment the character stops (its prompt is still
-				// appearing): if the thing is still there, once more after a moment
-					// Text on screen before the press, to tell what the press brought up ("Delivered!", "+1")
+					// Text before the press, to tell what it brought up ("Delivered!"); if the thing is still there and
+					// nothing appeared, once more after a moment (a game may not take the key the moment it stops)
 					const readText = async () => {
 						try {
 							const o = await helperCall<{lines: {text: string}[]}>('ocr', {...view, fast: true});
@@ -934,12 +930,11 @@ async function performAction(args: ActionArgs, space: ScreenSpace, show: Present
 					};
 
 					let still = await pressOnce();
-					let presses = 1;
 					let appeared = (await readText()).filter((t) => !before.has(t));
-					if (still && appeared.length === 0) {
+					const presses = still && appeared.length === 0 ? 2 : 1;
+					if (presses === 2) {
 						await sleepMs(300);
 						still = await pressOnce();
-						presses = 2;
 						appeared = (await readText()).filter((t) => !before.has(t));
 					}
 
@@ -953,9 +948,16 @@ async function performAction(args: ActionArgs, space: ScreenSpace, show: Present
 				}
 
 				const toShot = (v: number) => Math.round(v / scale);
+				// Short of it: what's in view now, and what to do next, so the next call needn't be a screenshot
+				const seen = r.ok ? [] : (await detectIn(det, view, 0.5, streaming)).dets.sort((p, q) => (q.w * q.h) - (p.w * p.h)).slice(0, 6);
+				const failed = {
+					in_view: seen.map((d) => `${d.cls} at (${toShot(view.x + d.x + (d.w / 2))}, ${toShot(view.y + d.y + (d.h / 2))}), ~${Math.round(det.distance(d, view.h, view.w) ?? 0)} away`),
+					next: walkAdvice(r.reason, text, seen.some((d) => d.cls === text)),
+				};
 				return jsonResult({
 					ok: r.ok,
 					...(r.reason ? {error: r.reason} : {}),
+					...(r.ok ? {} : failed),
 					...(r.distance === undefined ? {} : {distance: r.distance}),
 					...(r.box ? {box: [toShot(view.x + r.box.x), toShot(view.y + r.box.y), toShot(r.box.w), toShot(r.box.h)]} : {}),
 					...(pressed ? {pressed} : {}),
@@ -1546,9 +1548,9 @@ function scriptDeps(space: ScreenSpace, show: Presenter, {goal, pace, traced}: {
 			}
 
 			// A walk that didn't get there fails the step, so the script stops (or its try/optional handles it)
-			const walked = result.structuredContent as {ok?: boolean; error?: string} | undefined;
+			const walked = result.structuredContent as {ok?: boolean; error?: string; in_view?: string[]; next?: string} | undefined;
 			if (step.action === 'walk_to' && walked?.ok === false) {
-				throw new Error(`walk_to ${step.text ?? ''}: ${walked.error ?? 'did not get there'}`);
+				throw new Error(`walk_to ${step.text ?? ''}: ${walked.error ?? 'did not get there'}${walked.in_view ? `. In view: ${walked.in_view.join('; ') || 'nothing known'}` : ''}${walked.next ? `. Next: ${walked.next}` : ''}`);
 			}
 
 			return result.structuredContent;

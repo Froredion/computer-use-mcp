@@ -126,6 +126,19 @@ export function pick(dets: Detection[], cls: string, near?: {x: number; y: numbe
 	return of.sort((p, q) => (q.h * q.w) - (p.h * p.w))[0];
 }
 
+/** What the model should do after a walk that fell short, by why it did and whether one is in view. */
+export function walkAdvice(reason: string | undefined, cls: string, inView: boolean): string {
+	if (reason?.includes('blocked')) {
+		return 'something is in the way: turn so the way round is clear (a screenshot shows it), then walk_to again';
+	}
+
+	if (inView) {
+		return `a ${cls} is in view: walk_to again (with coordinate on it to pick that one)`;
+	}
+
+	return `the detector can miss a far or partly hidden ${cls}: if a screenshot shows it, or where it probably is (down a street, past a building), call walk_to again with coordinate at that spot; it walks toward it looking every frame. Better than turning and holding keys by hand`;
+}
+
 export async function walkTo(deps: WalkDeps, opts: WalkOptions): Promise<WalkResult> {
 	const {view, cls} = opts;
 	const keys = opts.keys ?? {forward: 'w', left: 'a', right: 'd'};
@@ -423,6 +436,8 @@ export async function walkTo(deps: WalkDeps, opts: WalkOptions): Promise<WalkRes
 		}
 
 		let g = gain;
+		// The rate the walk started with: a turn back lowers it, but only so far, and only for this walk
+		const g0 = gain;
 		// The last steering turn, its counts and the on-screen shift it was predicted to make
 		let lastTurn: {dx: number; dy: number; sx: number; from: number} | undefined;
 		let undone = false;
@@ -441,6 +456,49 @@ export async function walkTo(deps: WalkDeps, opts: WalkOptions): Promise<WalkRes
 		let progressAt = deps.now();
 		let progressDist = Number.POSITIVE_INFINITY;
 		let progressHeight = cur.h;
+		// Times a lost target has been looked for before giving up
+		let recoveries = 0;
+		// Lost for good by the frames: look for it once more where it most likely went. Far ahead, it
+		// dropped out of the detector (far things score low and flicker): walk on toward where it was,
+		// looking every frame. Close or at a side, the character walked past it, or it went off that
+		// side: turn that way a quarter view at a time and look
+		const recover = async (last: Detection): Promise<Detection | undefined> => {
+			const lc = centre(last);
+			const side = lc.x - (view.w / 2);
+			const far = lastDistance === undefined || lastDistance > stopAt * 3;
+			if (far && Math.abs(side) < view.w * 0.25) {
+				const until = deps.now() + 2500;
+				while (deps.now() < until) {
+					await press(keys.forward, true);
+					const world = (await look()).filter((d) => !maybeHud(d));
+					const found = track(world, cls, last, view.w * 0.25) ?? pick(world, cls, lc, pickScore);
+					if (found) {
+						return found;
+					}
+				}
+
+				await press(keys.forward, false);
+				return undefined;
+			}
+
+			await press(keys.forward, false);
+			// Toward the side it was on or moving to; failing that, the other way (back past the start)
+			const dir = Math.abs(side) > view.w * 0.1 ? Math.sign(side) : (vel.x < 0 ? -1 : 1);
+			for (const [steps, way] of [[3, dir], [6, -dir]] as const) {
+				for (let i = 0; i < steps; i++) {
+					await turn(Math.round(way * g * view.w * 0.25), 0);
+					searched++;
+					await deps.sleep(settleMs + 40);
+					const found = await lookFor((dets) => pick(dets.filter((d) => !maybeHud(d)), cls, {x: view.w / 2, y: view.h / 2}, pickScore), 2);
+					if (found) {
+						return found;
+					}
+				}
+			}
+
+			return undefined;
+		};
+
 		while (deps.now() - t0 < timeoutMs) {
 			if (lost === 0 && arrived(cur)) {
 				await press(keys.forward, false);
@@ -618,11 +676,26 @@ export async function walkTo(deps: WalkDeps, opts: WalkOptions): Promise<WalkRes
 				undone = true;
 				expected = prev;
 				slack = view.w * 0.15;
-				g *= 0.6;
-				gain = g;
+				g = Math.sign(g) * Math.max(Math.abs(g) * 0.6, Math.abs(g0) * 0.6);
 			} else if (lost >= 8 && deps.now() - seenAt >= 1200) {
-				await press(keys.forward, false);
-				return result(false, `lost sight of the ${cls}`);
+				const again = recoveries < 2 ? await recover(cur) : undefined;
+				recoveries++;
+				deps.trace?.({phase: 'recover', found: Boolean(again)});
+				if (!again) {
+					await press(keys.forward, false);
+					return result(false, `lost sight of the ${cls}`);
+				}
+
+				cur = again;
+				target = again;
+				expected = again;
+				slack = 0;
+				vel = {x: 0, y: 0};
+				seenAt = deps.now();
+				progressAt = deps.now();
+				lastTurn = undefined;
+				lost = 0;
+				jumped = true;
 			}
 		}
 

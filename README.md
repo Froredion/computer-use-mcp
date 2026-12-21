@@ -66,14 +66,14 @@ The desktop app column is Anthropic's computer use in the Claude desktop app (Fu
 
 A first-person delivery job in a Roblox village ([`bench/sim`](bench/sim)): pick up three cardboard packages among wooden decoy crates and people walking about, and deliver them at a DROP-OFF counter, checked by the game's own log. Claude Sonnet 5.5, the same three layouts in each column, all passed:
 
-| | Screenshots and turns | With `walk_to` (first) | With `walk_to`, errands in `run_script`, walk toward a spot |
-| --- | --- | --- | --- |
-| Time per job | 192 s | 154 s | **68 s median** (47 s, 68 s, 331 s) |
-| Tool calls | 69 | 38 | **5, 16, 81** |
-| Screenshots | 30 | 11 | **0, 3, 25** |
-| Cost | $0.48 | $0.22 | **$0.07, $0.09, $0.54** |
+| | Screenshots and turns | With `walk_to` (first) | Errands in `run_script`, walk toward a spot | Looking again for a lost target, advice on a failed walk |
+| --- | --- | --- | --- | --- |
+| Time per job | 192 s | 154 s | 68 s median (47 s, 68 s, 331 s) | **47 s median** (49 s, 47 s, 44 s) |
+| Tool calls | 69 | 38 | 5, 16, 81 | **5, 3, 5** |
+| Screenshots | 30 | 11 | 0, 3, 25 | **0, 0, 0** |
+| Cost | $0.48 | $0.22 | $0.07, $0.09, $0.54 | **$0.03, $0.03, $0.04** |
 
-When it works, the whole job is about 5 calls: what's in view, one script with the pickups, and a walk to the counter. The slow run spent most of its time finding the counter by hand after a walk failed.
+The whole job is now 3 to 5 calls: what's in view, one script with the pickups, and a walk to the counter. Before the last column, a walk that lost sight of its target gave up, and the slow run spent most of its time finding the counter by hand. Now a walk that loses its target looks again where it most likely went (on ahead if it was far, to the side it left by if it was close), and a walk that still fails says what's in view and to give `walk_to` the spot rather than steer by hand.
 
 `walk_to` on its own, no model, over 5 layouts: 91% of packages in sight picked up with one retry (82% at the first try), and about 4 s a walk at about 13 frames a second. Counters in sight: 6 of 9 attempts. In simulated worlds with a noisy detector, input lag and a fake pointer, 299 of 300 walks arrive.
 

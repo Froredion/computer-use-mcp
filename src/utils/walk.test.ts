@@ -275,6 +275,80 @@ describe('walkTo', () => {
 		expect(w.held.size).toBe(0);
 	});
 
+	it('walks on toward a far target the detector drops for a while, and gets there', async () => {
+		const w = new World();
+		w.objects.push({
+			cls: 'package', x: 3, z: 60, h: 1.6, w: 2,
+		});
+		const deps = w.deps();
+		const {look} = deps;
+		let gapFrom: number | undefined;
+		// After 15 frames, nothing at all for 2 s of game time (far away, it scores too low)
+		let n = 0;
+		deps.look = async () => {
+			if (++n === 15) {
+				gapFrom = w.t;
+			}
+
+			if (gapFrom !== undefined && w.t - gapFrom < 2000) {
+				w.advance(w.frameMs);
+				return [];
+			}
+
+			return look();
+		};
+
+		const r = await walkTo(deps, {cls: 'package', view: w.view, stopAt: 5});
+		expect(r.ok, r.reason).toBe(true);
+		expect(w.distanceTo('package')).toBeLessThan(7);
+	});
+
+	it('turns to find a close target that went out of view to a side', async () => {
+		const w = new World();
+		w.objects.push({
+			cls: 'package', x: 0, z: 22, h: 1.6, w: 2,
+		});
+		const deps = w.deps();
+		const {look} = deps;
+		// Knocked round 70 degrees once close: the target is out of view, off the left
+		let knocked = false;
+		deps.look = async () => {
+			if (!knocked && w.distanceTo('package') < 12) {
+				knocked = true;
+				w.yaw += 70;
+			}
+
+			return look();
+		};
+
+		const r = await walkTo(deps, {cls: 'package', view: w.view, stopAt: 5});
+		expect(r.ok, r.reason).toBe(true);
+		expect(w.distanceTo('package')).toBeLessThan(7);
+		expect(r.searched_turns).toBeGreaterThan(0);
+	});
+
+	it('keeps a sane turn rate through many losses', async () => {
+		const w = new World();
+		w.objects.push({
+			cls: 'package', x: 4, z: 60, h: 1.6, w: 2,
+		});
+		const deps = w.deps();
+		const {look} = deps;
+		// Drops out for 0.5 s of every 1.2 s, right after turns too
+		deps.look = async () => {
+			if (w.t % 1200 > 700) {
+				w.advance(w.frameMs);
+				return [];
+			}
+
+			return look();
+		};
+
+		const truth = 1 / (w.degPerCount * w.focal / 57.3);
+		const r = await walkTo(deps, {cls: 'package', view: w.view, stopAt: 5, gain: truth});
+		expect(Math.abs(r.gain! / truth)).toBeGreaterThan(0.45);
+	});
+
 	it('walks toward a spot to find something too far to see, then to it', async () => {
 		const w = new World();
 		w.noise.realScores = true;
