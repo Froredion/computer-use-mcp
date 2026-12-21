@@ -234,8 +234,9 @@ export async function walkTo(deps: WalkDeps, opts: WalkOptions): Promise<WalkRes
 	};
 
 	const arrived = (d: Detection): boolean => {
-		// Filling the view: there, whatever the estimate (cut off on all sides, it can't be measured)
-		if (d.h >= view.h * 0.85 || d.w >= view.w * 0.7) {
+		// Filling the view: there, whatever the estimate (cut off at the top and bottom, or nearly as
+		// wide as the view, it can't be measured; a tall thing merely reaching from top to bottom can)
+		if ((d.y <= view.h * 0.03 && d.y + d.h >= view.h * 0.97) || d.w >= view.w * 0.85) {
 			return true;
 		}
 
