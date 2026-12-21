@@ -137,8 +137,10 @@ function findLog(since) {
 	return readdirSync(logDir)
 		.filter((f) => f.includes('Studio') && f.endsWith('.log'))
 		.map((f) => join(logDir, f))
-		.filter((f) => statSync(f).mtimeMs >= since)
-		.sort((a, b) => statSync(b).mtimeMs - statSync(a).mtimeMs)[0];
+		// Created since, not merely written since: a Studio killed just before still flushes its own log,
+		// and reading that one takes the last game's state (its "ready", its score) for this one's
+		.filter((f) => statSync(f).birthtimeMs >= since)
+		.sort((a, b) => statSync(b).birthtimeMs - statSync(a).birthtimeMs)[0];
 }
 
 /**

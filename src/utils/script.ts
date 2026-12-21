@@ -495,6 +495,18 @@ const outputs: Partial<Record<ScriptAction, {summary(r: Record<string, unknown>)
 		summary: (r) => ({x: r.x, y: r.y}),
 		save: (r) => ({point: [r.x as number, r.y as number]}),
 	},
+	// What a walk's press did ("Delivered 3"), so a whole errand in one script can be checked from its result
+	walk_to: {
+		summary: (r) => ({
+			...(r.distance === undefined ? {} : {distance: r.distance}), ...(isObject(r.pressed) ? {pressed: r.pressed} : {}),
+		}),
+	},
+	detect: {
+		summary: (r) => ({
+			objects: ((r.objects as {class: string; centre: number[]; distance?: number}[] | undefined) ?? []).slice(0, 8)
+				.map((o) => `${o.class} at (${o.centre.join(', ')})${o.distance === undefined ? '' : `, ~${Math.round(o.distance)} away`}`),
+		}),
+	},
 	sequence: {
 		summary: (r) => ({
 			actual_ms: r.actual_ms, max_drift_ms: r.max_drift_ms, ...((r.released_at_end as string[] | undefined)?.length ? {released_at_end: r.released_at_end} : {}),

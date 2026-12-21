@@ -900,12 +900,9 @@ async function performAction(args: ActionArgs, space: ScreenSpace, show: Present
 				}, {
 					cls: text, view: {w: view.w, h: view.h}, near, toward: Boolean(near), towardMs: (duration ?? 5) * 1000, stopAt: distance ?? 5, gain: walkGain, timeoutMs: (timeout ?? 30) * 1000, pickScore: 0.5,
 				});
-				// Kept for the next walk only if it's a plausible rate (counts per point)
-				if (r.gain !== undefined && Math.abs(r.gain) >= 0.01 && Math.abs(r.gain) <= 2) {
-					walkGain = r.gain;
-				}
-
-				walkGain = r.reason?.includes('measure how far') ? undefined : walkGain;
+				// Kept for the next walk only if it's a plausible rate (counts per point), and dropped if unmeasurable
+				const plausible = r.gain !== undefined && Math.abs(r.gain) >= 0.01 && Math.abs(r.gain) <= 2;
+				walkGain = r.reason?.includes('measure how far') ? undefined : (plausible ? r.gain : walkGain);
 				// On arrival, press the key (to interact) and say whether the object is still there after
 				let pressed: Record<string, unknown> | undefined;
 				if (r.ok && press && r.box) {
@@ -1547,10 +1544,12 @@ function scriptDeps(space: ScreenSpace, show: Presenter, {goal, pace, traced}: {
 				return first?.type === 'text' ? first.text : undefined;
 			}
 
-			// A walk that didn't get there fails the step, so the script stops (or its try/optional handles it)
-			const walked = result.structuredContent as {ok?: boolean; error?: string; in_view?: string[]; next?: string} | undefined;
-			if (step.action === 'walk_to' && walked?.ok === false) {
-				throw new Error(`walk_to ${step.text ?? ''}: ${walked.error ?? 'did not get there'}${walked.in_view ? `. In view: ${walked.in_view.join('; ') || 'nothing known'}` : ''}${walked.next ? `. Next: ${walked.next}` : ''}`);
+			// A walk that fell short, or whose press visibly did nothing, fails the step: the script stops (or try/optional handles it)
+			const walked = result.structuredContent as {ok?: boolean; error?: string; in_view?: string[]; next?: string; pressed?: {note?: string}} | undefined;
+			if (step.action === 'walk_to' && walked && (walked.ok === false || walked.pressed?.note)) {
+				throw new Error(walked.ok === false
+					? `walk_to ${step.text ?? ''}: ${walked.error ?? 'did not get there'}${walked.in_view ? `. In view: ${walked.in_view.join('; ') || 'nothing known'}` : ''}${walked.next ? `. Next: ${walked.next}` : ''}`
+					: `walk_to ${step.text ?? ''}: got there, but pressing ${step.press ?? ''} showed no effect (${walked.pressed?.note}). Look (detect or a screenshot) before going on`);
 			}
 
 			return result.structuredContent;
