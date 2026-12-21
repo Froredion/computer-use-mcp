@@ -185,7 +185,7 @@ const actionDescription = `The action:
 ui_tree, find, click_text, wait_for, pixel and focus_app work on macOS and Windows.${detectorOn()
 	? `
 * detect: what the game shows, as text: each object the local detector knows (class, box, centre, rough distance), in milliseconds, no screenshot
-* walk_to (text: a class, e.g. "package"; coordinate: which one, else the nearest; distance: stop this close, default 5; press: a key to press on arrival, e.g. "e"; timeout s, default 30): walks a first-person character there by itself, steering by the detector every frame (turns to it, holds forward, steps around obstacles, follows it if it moves) and returns when it arrives or can't. One call instead of many screenshots and turns`
+* walk_to (text: a class, e.g. "package"; coordinate: which one, else the nearest; distance: stop this close, default 5; press: a key to press on arrival, e.g. "e"; timeout s, default 30): walks a first-person character there by itself, steering by the detector every frame (turns to it, holds forward, steps around obstacles, follows it if it moves) and returns when it arrives or can't. One call instead of many screenshots and turns. When none is in sight, give coordinate as where it probably is (a gap between buildings, down a street): it walks toward that spot for duration s (default 5), taking the first one that comes into view. On arrival with press, it reports whether the thing is gone and any text that newly appeared (a game's "Delivered!"). In run_script, walk_to steps chain a whole errand in one call (a failed walk stops the script)`
 	: ''}`;
 
 const sequenceDescription = `For run_sequence, when input must be timed or simultaneous (walk while turning a camera, hold keys for exact times, a combo held during a drag): {"tracks": [[step, ...], ...]}. Tracks start together at t=0; a track's steps run in order. Steps: key, key_down, key_up, hold_key (text, duration), type (text), click (button?, coordinate?, count?), mouse_down / mouse_up (button?, coordinate?), mouse_move (coordinate, duration?), mouse_move_relative (offset, duration?), drag (button?, start_coordinate?, coordinate, duration?), scroll (text "down:600", coordinate?, duration?), wait (duration). Seconds and screenshot pixels; max 60 s; held keys and buttons are released at the end.
@@ -898,7 +898,7 @@ async function performAction(args: ActionArgs, space: ScreenSpace, show: Present
 					sleep: sleepMs,
 					now: () => performance.now(),
 				}, {
-					cls: text, view: {w: view.w, h: view.h}, near, stopAt: distance ?? 5, gain: walkGain, timeoutMs: (timeout ?? 30) * 1000, pickScore: 0.5,
+					cls: text, view: {w: view.w, h: view.h}, near, toward: Boolean(near), towardMs: (duration ?? 5) * 1000, stopAt: distance ?? 5, gain: walkGain, timeoutMs: (timeout ?? 30) * 1000, pickScore: 0.5,
 				});
 				// Kept for the next walk only if it's a plausible rate (counts per point)
 				if (r.gain !== undefined && Math.abs(r.gain) >= 0.01 && Math.abs(r.gain) <= 2) {
@@ -914,6 +914,17 @@ async function performAction(args: ActionArgs, space: ScreenSpace, show: Present
 				if (r.ok && press && r.box) {
 				// A game may not take the key the moment the character stops (its prompt is still
 				// appearing): if the thing is still there, once more after a moment
+					// Text on screen before the press, to tell what the press brought up ("Delivered!", "+1")
+					const readText = async () => {
+						try {
+							const o = await helperCall<{lines: {text: string}[]}>('ocr', {...view, fast: true});
+							return o.lines.map((l) => l.text.trim()).filter(Boolean);
+						} catch {
+							return [];
+						}
+					};
+
+					const before = new Set(await readText());
 					const pressOnce = async () => {
 						await gameKey(press, true);
 						await sleepMs(60);
@@ -924,13 +935,21 @@ async function performAction(args: ActionArgs, space: ScreenSpace, show: Present
 
 					let still = await pressOnce();
 					let presses = 1;
-					if (still) {
+					let appeared = (await readText()).filter((t) => !before.has(t));
+					if (still && appeared.length === 0) {
 						await sleepMs(300);
 						still = await pressOnce();
 						presses = 2;
+						appeared = (await readText()).filter((t) => !before.has(t));
 					}
 
-					pressed = {key: press, times: presses, [`${text}_still_there`]: Boolean(still)};
+					pressed = {
+						key: press,
+						times: presses,
+						[`${text}_gone`]: !still,
+						...(appeared.length > 0 ? {new_text: appeared.slice(0, 6)} : {}),
+						...(still && appeared.length === 0 ? {note: `the ${text} is still there and no new text appeared: fine for a fixed thing (a counter, a door) if the game shows its effect elsewhere; for something to pick up, the press didn't take (try again closer)`} : {}),
+					};
 				}
 
 				const toShot = (v: number) => Math.round(v / scale);
@@ -1524,6 +1543,12 @@ function scriptDeps(space: ScreenSpace, show: Presenter, {goal, pace, traced}: {
 			if (step.action === 'ui_tree') {
 				const [first] = result.content;
 				return first?.type === 'text' ? first.text : undefined;
+			}
+
+			// A walk that didn't get there fails the step, so the script stops (or its try/optional handles it)
+			const walked = result.structuredContent as {ok?: boolean; error?: string} | undefined;
+			if (step.action === 'walk_to' && walked?.ok === false) {
+				throw new Error(`walk_to ${step.text ?? ''}: ${walked.error ?? 'did not get there'}`);
 			}
 
 			return result.structuredContent;

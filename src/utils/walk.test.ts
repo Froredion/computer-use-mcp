@@ -275,6 +275,32 @@ describe('walkTo', () => {
 		expect(w.held.size).toBe(0);
 	});
 
+	it('walks toward a spot to find something too far to see, then to it', async () => {
+		const w = new World();
+		w.noise.realScores = true;
+		// 180 away, 20 degrees right: too small to be picked from here
+		const bearing = 20 * Math.PI / 180;
+		w.objects.push({
+			cls: 'package', x: Math.sin(bearing) * 180, z: Math.cos(bearing) * 180, h: 1.6, w: 2,
+		});
+		const spot = {x: (w.view.w / 2) + (w.focal * Math.tan(bearing)), y: w.view.h / 2};
+		const r = await walkTo(w.deps(), {
+			cls: 'package', view: w.view, near: spot, toward: true, towardMs: 15_000, timeoutMs: 40_000, pickScore: 0.5, gain: 1 / (w.degPerCount * w.focal / 57.3),
+		});
+		expect(r.ok).toBe(true);
+		expect(w.distanceTo('package')).toBeLessThan(7);
+	});
+
+	it('says so when walking toward a spot shows nothing', async () => {
+		const w = new World();
+		const r = await walkTo(w.deps(), {
+			cls: 'package', view: w.view, near: {x: 300, y: 280}, toward: true, towardMs: 2000, gain: 1 / (w.degPerCount * w.focal / 57.3),
+		});
+		expect(r.ok).toBe(false);
+		expect(r.reason).toMatch(/walked toward the spot/);
+		expect(w.held.size).toBe(0);
+	});
+
 	it('gives up on a target it cannot reach', async () => {
 		const w = new World();
 		w.objects.push({

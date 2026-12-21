@@ -38,6 +38,12 @@ export type WalkOptions = {
 	view: {w: number; h: number};
 	/** Pick the detection nearest this view point (else the nearest object). */
 	near?: {x: number; y: number} | undefined;
+	/**
+	 * With `near`: if no `cls` is there, walk toward that spot instead (a gap, a street, where the
+	 * target probably is), looking for one on the way, for up to `towardMs` (default 5000).
+	 */
+	toward?: boolean;
+	towardMs?: number;
 	/** Stop when the estimated distance is this or less. */
 	stopAt?: number;
 	/** Or, for classes without a distance fit: stop when the box is this tall (fraction of the view). */
@@ -174,9 +180,12 @@ export async function walkTo(deps: WalkDeps, opts: WalkOptions): Promise<WalkRes
 	let check: {before: Detection[]; shift: number; frames: number; counted: Set<object>} | undefined;
 	// How far the view has been pitched in all (counts), to level it again
 	let pitched = 0;
+	// How far turns have turned the view sideways in all (counts)
+	let turned = 0;
 	const turn = async (dx: number, dy: number) => {
 		await deps.turn(dx, dy);
 		pitched += dy;
+		turned += dx;
 		const shift = gain ? Math.hypot(dx, dy) / Math.abs(gain) : Math.hypot(dx, dy) * 2;
 		check = {
 			before: recent.flat(), shift, frames: 3, counted: new Set(),
@@ -309,7 +318,38 @@ export async function walkTo(deps: WalkDeps, opts: WalkOptions): Promise<WalkRes
 
 		// 1. Find it: look; if it isn't in view, turn about half a view at a time to search
 		let dets = await look();
-		target = pick(dets, cls, opts.near, pickScore) ?? pick(await look(), cls, opts.near, pickScore);
+		// With a spot to walk toward, only one near that spot is "it" (else: the one nearest the spot)
+		const nearSpot = (d: Detection | undefined) => !opts.toward || !opts.near || !d
+			? d
+			: (Math.hypot(centre(d).x - opts.near.x, centre(d).y - opts.near.y) < view.w * 0.15 ? d : undefined);
+		target = nearSpot(pick(dets, cls, opts.near, pickScore)) ?? nearSpot(pick(await look(), cls, opts.near, pickScore));
+		if (!target && opts.toward && opts.near) {
+			// Nothing there: head for the spot, holding forward and looking every frame, and take the first
+			// one that comes into sight
+			if (gain === undefined) {
+				const anything = dets.filter((d) => d.score >= pickScore).sort((p, q) => (q.w * q.h) - (p.w * p.h))[0];
+				if (!anything || !await calibrate(anything)) {
+					return result(false, 'could not measure how far the camera turns (nothing in view to measure it on); turn toward the spot first');
+				}
+			}
+
+			// Calibrating turned the view a little: the spot moved by as much
+			const spotX = opts.near.x - (turned / gain!);
+			await turn(Math.round((spotX - (view.w / 2)) * gain!), 0);
+			await deps.sleep(settleMs);
+			const until = deps.now() + (opts.towardMs ?? 5000);
+			while (!target && deps.now() < until) {
+				await press(keys.forward, true);
+				target = pick(await look(), cls, undefined, pickScore);
+			}
+
+			await press(keys.forward, false);
+			deps.trace?.({phase: 'toward', found: Boolean(target)});
+			if (!target) {
+				return result(false, `walked toward the spot for ${Math.round((opts.towardMs ?? 5000) / 1000)} s and no ${cls} came into sight; look again`);
+			}
+		}
+
 		if (!target && gain === undefined) {
 			const anything = dets.filter((d) => d.score >= pickScore).sort((p, q) => (q.w * q.h) - (p.w * p.h))[0];
 			if (anything) {

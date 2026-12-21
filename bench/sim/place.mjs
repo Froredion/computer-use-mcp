@@ -101,6 +101,15 @@ end
 
 -- packages: cardboard boxes with tape and a white label
 local packages = Instance.new("Folder"); packages.Name = "Packages"; packages.Parent = workspace
+-- What a game shows when something happens: a line of text for two seconds
+local function toast(player, text)
+	local gui = Instance.new("ScreenGui"); gui.Name = "Toast"; gui.ResetOnSpawn = false
+	local l = Instance.new("TextLabel"); l.Size = UDim2.fromScale(0.4, 0.08); l.Position = UDim2.fromScale(0.3, 0.2)
+	l.BackgroundTransparency = 0.3; l.BackgroundColor3 = Color3.fromRGB(20, 20, 20); l.TextColor3 = Color3.fromRGB(255, 255, 255)
+	l.TextScaled = true; l.Font = Enum.Font.GothamBold; l.Text = text; l.Parent = gui
+	gui.Parent = player:FindFirstChildOfClass("PlayerGui")
+	task.delay(2, function() gui:Destroy() end)
+end
 local function package(i, x, z)
 	local m = Instance.new("Model"); m.Name = "Package" .. i
 	local cf = CFrame.new(x, 0.8, z) * CFrame.Angles(0, rng:NextNumber(0, math.pi), 0)
@@ -117,6 +126,7 @@ local function package(i, x, z)
 		p.Triggered:Connect(function(player)
 			player:SetAttribute("Carried", (player:GetAttribute("Carried") or 0) + 1)
 			out(string.format("pickup name=%s carried=%d", m.Name, player:GetAttribute("Carried")))
+			toast(player, string.format("Picked up a package (carrying %d)", player:GetAttribute("Carried")))
 			m:Destroy()
 		end)
 	end
@@ -157,6 +167,7 @@ local function counter(x, z, yaw, awning, name)
 			player:SetAttribute("Delivered", (player:GetAttribute("Delivered") or 0) + c)
 			player:SetAttribute("Carried", 0)
 			out(string.format("deliver n=%d delivered=%d", c, player:GetAttribute("Delivered")))
+			toast(player, c > 0 and string.format("Delivered %d (total %d)", c, player:GetAttribute("Delivered")) or "Nothing to deliver")
 		end)
 	end
 	m.Parent = workspace

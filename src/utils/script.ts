@@ -60,6 +60,8 @@ export const scriptActions = [
 	'if',
 	'repeat',
 	'try',
+	'detect',
+	'walk_to',
 ] as const;
 
 /** Steps that hold other steps. */
@@ -133,6 +135,8 @@ export const scriptStepSchema = z.strictObject({
 	get catch(): z.ZodOptional<z.ZodArray<typeof scriptStepSchema>> {
 		return z.array(scriptStepSchema).min(1).optional();
 	},
+	distance: z.number().positive().max(100).optional().describe('For walk_to: stop this close (game units)'),
+	press: z.string().optional().describe('For walk_to: a key to press on arrival'),
 	timeout: z.number().positive().max(120).optional().describe(`Seconds. For wait_for, how long to wait (default ${defaultWaitForSeconds}); for other steps, a cap on the step`),
 	save_as: z.string().regex(/^[A-Za-z_]\w*$/).optional().describe('On find, click_text, wait_for, get_cursor_position: keep the (best) match\'s centre as "$name". On pixel: keep the colour'),
 	optional: z.boolean().optional().describe('If this step fails, note it and carry on'),
