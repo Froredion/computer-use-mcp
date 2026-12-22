@@ -65,3 +65,24 @@ only runs as a program.
   look for it by walking on, past it; now a big thing that vanishes right ahead ends the walk there and
   the press is tried, counted only if it brings up text ("Picked up a package (carrying 1)"). Before
   that, layout 202 took 126 calls and 42 screenshots, and once failed outright.
+
+## Learning during the job (`COMPUTER_USE_MCP_LEARN=1`, opt-in)
+
+With it on, walks with a self-trained model keep the frames where the detector lost or barely saw what
+it was following (in `<training root>/pending`). Once 24 are kept, `computer-use-mcp retrain ROOT` starts
+on its own, detached so it outlives the session: Claude labels them, the trainer trains on them plus all
+the earlier frames, and the next walk or `detect` switches to the new model.
+
+Six sessions one after another (layouts 206–211), starting from a 144-frame model, ran three retrains
+($0.12–0.23 of labelling each, 25–64 new frames). Jobs: 5 of 6 passed, but too unevenly (198–1236 s) to
+show a trend. Scored on the game's true labels (60 frames, objects at least 3% of the view tall), the
+four model generations stayed about the same: package recall 0.90–0.94, person 0.65–0.74, counter
+0.13–0.22. So it is off by default.
+
+Why counters lag: on those 60 frames, Claude's counter boxes were right 90–94% of the time, but it
+found only about half the counters (`labtest/`: 0.48 with "the DROP-OFF counter", 0.54 described by its
+look: "a market stall: a wooden table top on a white front, two wooden posts, a striped awning above and
+a white DROP-OFF sign"). The ones it missed were almost all small and far (3–10% of the view tall); it
+found the close ones. With few counters in a couple of hundred frames, the detector learns them least.
+The tool's description now asks for things described by their look, and the labelling prompt asks for
+ones cut off at the edge or filling the frame.

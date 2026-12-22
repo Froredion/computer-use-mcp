@@ -16,3 +16,9 @@ COMPUTER_USE_MCP_TRAINER_PYTHON=~/.computer-use-mcp/trainer-venv/bin/python
 
 Training 15 epochs on about 200 frames takes a few minutes on an Apple-silicon Mac. Ultralytics states
 that models trained with it are also covered by its licence; check that before shipping a trained model.
+
+With `COMPUTER_USE_MCP_LEARN=1` as well, walks with a model trained this way keep the frames where the
+detector lost what it was following, and once 24 are kept the server starts `computer-use-mcp retrain
+ROOT` on its own (detached) to label them and train again; the next walk switches to the new model.
+Off by default: it spends labelling in the background, and in a first test it didn't yet score better
+(see `bench/sim/selftrain`).

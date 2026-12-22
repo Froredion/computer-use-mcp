@@ -33,7 +33,7 @@ export function parseClasses(text: string): ClassSpec[] {
 
 export function labelPrompt(files: string[], classes: ClassSpec[], size: {w: number; h: number}): string {
 	return `Above are frames of a game, ${size.w}x${size.h} pixels each, each after its file name: ${files.join(', ')}.
-In each, find every visible object of these kinds, however small or far, and give its bounding box in pixels of that ${size.w}x${size.h} image (left, top, right, bottom; the whole object, tight):
+In each, find every visible object of these kinds and give its bounding box in pixels of that ${size.w}x${size.h} image (left, top, right, bottom; the whole visible part, tight). Include small far ones, ones cut off by the frame's edge, and ones so close they fill much of the frame; leave out only what you can't tell is one:
 ${classes.map((c) => `- ${c.name}${c.description ? `: ${c.description}` : ''}`).join('\n')}
 Answer with JSON only: an object keyed by the image's file name (without folder), each an array like [{"class": "${classes[0]!.name}", "box": [600, 280, 680, 330]}]. No other text.`;
 }

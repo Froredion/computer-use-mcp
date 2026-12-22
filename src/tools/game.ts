@@ -310,7 +310,8 @@ let job: TrainJob | undefined;
  * Learning as it goes (see selfTrain.ts). A model trained here (its folder has train.json: what it
  * was taught) keeps the frames where a walk lost what it was following, the close-ups and angles it
  * saw too few of. Once enough are kept, a retrain runs on its own, and the next walk or detect
- * switches to the model it makes, in this session or a later one. COMPUTER_USE_MCP_LEARN=0: off.
+ * switches to the model it makes, in this session or a later one. Opt-in (COMPUTER_USE_MCP_LEARN=1): it
+ * spends labelling in the background, and six sessions of it didn't yet score better on true labels.
  */
 let lastFrame: {w: number; h: number; data: Uint8Array} | undefined;
 let lastKept = 0;
@@ -318,7 +319,7 @@ let lastKept = 0;
 /** Where the current model was trained (its trainings' root), if here and learning is on. */
 function learningRoot(): string | undefined {
 	const model = process.env.COMPUTER_USE_MCP_DETECTOR;
-	if (!model || !process.env.COMPUTER_USE_MCP_TRAINER_PYTHON || process.env.COMPUTER_USE_MCP_LEARN === '0' || !existsSync(join(dirname(model), 'train.json'))) {
+	if (!model || !process.env.COMPUTER_USE_MCP_TRAINER_PYTHON || process.env.COMPUTER_USE_MCP_LEARN !== '1' || !existsSync(join(dirname(model), 'train.json'))) {
 		return undefined;
 	}
 
