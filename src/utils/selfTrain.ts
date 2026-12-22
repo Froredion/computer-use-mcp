@@ -10,7 +10,7 @@
  */
 import {spawn} from 'node:child_process';
 import {
-	appendFileSync, copyFileSync, existsSync, readdirSync, readFileSync, writeFileSync,
+	appendFileSync, copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync,
 } from 'node:fs';
 import {dirname, join} from 'node:path';
 import {fileURLToPath} from 'node:url';
@@ -267,7 +267,7 @@ export async function labelAndTrain(job: TrainJob, files: string[], specs: Class
 export function carryOver(root: string, dir: string, classes: string[]): number {
 	const key = classes.join('-').slice(0, 40);
 	const last = existsSync(root)
-		? readdirSync(root).filter((d) => d.startsWith(`${key}-20`) && join(root, d) !== dir && existsSync(join(root, d, 'labels.jsonl'))).sort().pop()
+		? readdirSync(root).filter((d) => d.startsWith(`${key}-20`) && join(root, d) !== dir && existsSync(join(root, d, 'labels.jsonl')) && existsSync(join(root, d, 'model.onnx'))).sort().pop()
 		: undefined;
 	if (!last) {
 		return 0;
@@ -294,4 +294,100 @@ export function carryOver(root: string, dir: string, classes: string[]): number 
 
 	writeFileSync(join(dir, 'labels.jsonl'), out.length > 0 ? `${out.join('\n')}\n` : '');
 	return n;
+}
+
+/*
+ * Learning as it goes: walks keep the frames where the detector lost what it was following in
+ * <root>/pending (named <w>x<h>-<time>.jpg), and once enough are there, `computer-use-mcp retrain ROOT`
+ * runs on its own (it outlives the session) to label them and train again on them plus all before.
+ */
+export const retrainAt = 24;
+
+export function trainingName(classes: string[]): string {
+	return `${classes.join('-').slice(0, 40)}-${new Date().toISOString().replaceAll(/[:.]/g, '-')}`;
+}
+
+/** The newest finished training of these classes under root (its folder), if any. */
+export function latestTraining(root: string, classes: string[]): string | undefined {
+	const key = classes.join('-').slice(0, 40);
+	const last = existsSync(root)
+		? readdirSync(root).filter((d) => d.startsWith(`${key}-20`) && existsSync(join(root, d, 'model.onnx')) && existsSync(join(root, d, 'train.json'))).sort().pop()
+		: undefined;
+	return last && join(root, last);
+}
+
+/** The kept frames of the size most of them have (one labelling batch is one size). */
+export function pendingFrames(root: string): {files: string[]; w: number; h: number} {
+	const dir = join(root, 'pending');
+	const bySize = new Map<string, string[]>();
+	for (const f of existsSync(dir) ? readdirSync(dir) : []) {
+		const m = /^(\d+x\d+)-.*\.jpg$/.exec(f);
+		if (m) {
+			bySize.set(m[1]!, [...(bySize.get(m[1]!) ?? []), f]);
+		}
+	}
+
+	const [size, files] = [...bySize.entries()].sort((a, b) => b[1].length - a[1].length)[0] ?? ['0x0', []];
+	const [w, h] = size.split('x').map(Number) as [number, number];
+	return {files, w, h};
+}
+
+/** A retrain running for root (its process alive), so another isn't started. */
+export function retraining(root: string): boolean {
+	try {
+		const pid = Number(readFileSync(join(root, 'retrain.lock'), 'utf8'));
+		process.kill(pid, 0);
+		return true;
+	} catch {
+		return false;
+	}
+}
+
+/** Label the kept frames and train again on them plus the last training's. The new folder, or undefined if there was nothing to do. */
+export async function retrain(root: string, opts: {python: string; claude?: string; run?: Run}): Promise<TrainJob | undefined> {
+	const pending = pendingFrames(root);
+	if (pending.files.length < retrainAt || retraining(root)) {
+		return undefined;
+	}
+
+	writeFileSync(join(root, 'retrain.lock'), String(process.pid));
+	try {
+		// What to teach: what the latest training of the most recent classes was taught
+		const latest = readdirSync(root).filter((d) => existsSync(join(root, d, 'train.json')) && existsSync(join(root, d, 'model.onnx'))).sort((a, b) => a.slice(-24).localeCompare(b.slice(-24))).pop();
+		if (!latest) {
+			return undefined;
+		}
+
+		const {specs} = JSON.parse(readFileSync(join(root, latest, 'train.json'), 'utf8')) as {specs: ClassSpec[]};
+		const classes = specs.map((c) => c.name);
+		const dir = join(root, trainingName(classes));
+		mkdirSync(join(dir, 'frames'), {recursive: true});
+		writeFileSync(join(dir, 'train.json'), JSON.stringify({specs}));
+		const earlier = carryOver(root, dir, classes);
+		const files = pending.files.map((f) => {
+			copyFileSync(join(root, 'pending', f), join(dir, 'frames', `w${f}`));
+			return `w${f}`;
+		});
+		const job: TrainJob = {
+			name: dir.split('/').pop()!, dir, classes, phase: 'labelling', frames: files.length + earlier, labelled: earlier, boxes: 0, cost_usd: 0, epochs: 15, started: Date.now(),
+		};
+		const save = () => {
+			writeFileSync(join(dir, 'job.json'), JSON.stringify(job));
+		};
+
+		const timer = setInterval(save, 2000);
+		await labelAndTrain(job, files, specs, {w: pending.w, h: pending.h}, {python: opts.python, ...(opts.claude ? {claude: opts.claude} : {}), ...(opts.run ? {run: opts.run} : {})});
+		clearInterval(timer);
+		save();
+		if (job.phase === 'done') {
+			// Used: the next retrain waits for new ones
+			for (const f of pending.files) {
+				rmSync(join(root, 'pending', f), {force: true});
+			}
+		}
+
+		return job;
+	} finally {
+		rmSync(join(root, 'retrain.lock'), {force: true});
+	}
 }

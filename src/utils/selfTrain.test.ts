@@ -1,11 +1,11 @@
 import {
-	mkdirSync, mkdtempSync, readFileSync, writeFileSync,
+	existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync,
 } from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {describe, expect, it} from 'vitest';
 import {
-	carryOver, labelAndTrain, labelPrompt, parseClasses, parseLabels, type TrainJob,
+	carryOver, labelAndTrain, labelPrompt, latestTraining, parseClasses, parseLabels, pendingFrames, retrain, type TrainJob,
 } from './selfTrain.js';
 
 describe('parseClasses', () => {
@@ -119,12 +119,61 @@ describe('carryOver', () => {
 			mkdirSync(join(root, name, 'frames'), {recursive: true});
 			writeFileSync(join(root, name, 'frames', image), 'jpg');
 			writeFileSync(join(root, name, 'labels.jsonl'), `${JSON.stringify({image, boxes: [{class: 'package', box: [0, 0, 1, 1]}]})}\n`);
+			writeFileSync(join(root, name, 'model.onnx'), 'onnx');
 		}
+
+		// A later training that never finished (no model) is passed over
+		mkdirSync(join(root, 'package-counter-2026-01-03T00', 'frames'), {recursive: true});
+		writeFileSync(join(root, 'package-counter-2026-01-03T00', 'labels.jsonl'), '');
 
 		const dir = join(root, 'package-counter-2026-01-04T00');
 		mkdirSync(join(dir, 'frames'), {recursive: true});
 		expect(carryOver(root, dir, ['package', 'counter'])).toBe(1);
 		expect(readFileSync(join(dir, 'frames', 'pf-0007.jpg'), 'utf8')).toBe('jpg');
 		expect(JSON.parse(readFileSync(join(dir, 'labels.jsonl'), 'utf8'))).toMatchObject({image: 'pf-0007.jpg'});
+	});
+});
+
+describe('retrain', () => {
+	it('labels the kept frames of one size and trains on them plus the last training, then clears them', async () => {
+		const root = mkdtempSync(join(tmpdir(), 'retrain-'));
+		const first = join(root, 'package-2026-01-01T00-00-00-000Z');
+		mkdirSync(join(first, 'frames'), {recursive: true});
+		writeFileSync(join(first, 'frames', 'f-0001.jpg'), 'jpg');
+		writeFileSync(join(first, 'labels.jsonl'), `${JSON.stringify({image: 'f-0001.jpg', boxes: []})}\n`);
+		writeFileSync(join(first, 'model.onnx'), 'onnx');
+		writeFileSync(join(first, 'train.json'), JSON.stringify({specs: [{name: 'package', description: 'a box'}]}));
+		mkdirSync(join(root, 'pending'));
+		for (let i = 0; i < 30; i++) {
+			writeFileSync(join(root, 'pending', `960x430-${i}.jpg`), 'jpg');
+		}
+
+		writeFileSync(join(root, 'pending', '640x300-1.jpg'), 'jpg');
+		expect(pendingFrames(root)).toMatchObject({w: 960, h: 430});
+		let asked = '';
+		const job = await retrain(root, {
+			python: 'py',
+			async run(cmd, _args, {input, onLine}) {
+				if (cmd === 'claude') {
+					asked += input!;
+					const files = [...input!.matchAll(/"text":"(w960x430-\d+\.jpg)"/g)].map((m) => m[1]!);
+					return {code: 0, out: `${JSON.stringify({type: 'result', result: JSON.stringify(Object.fromEntries(files.map((f) => [f, []])))})}\n`, err: ''};
+				}
+
+				const model = join(readdirSync(root).filter((d) => d.startsWith('package-')).sort().map((d) => join(root, d)).pop()!, 'model.onnx');
+				writeFileSync(model, 'onnx');
+				onLine?.(JSON.stringify({stage: 'done', model}));
+				return {code: 0, out: '', err: ''};
+			},
+		});
+		expect(job?.phase, job?.error).toBe('done');
+		expect(job?.labelled).toBe(31);
+		expect(asked).toContain('960x430 pixels');
+		expect(readdirSync(root, {recursive: false})).not.toContain('retrain.lock');
+		expect(readdirSync(join(root, 'pending'))).toEqual(['640x300-1.jpg']);
+		expect(latestTraining(root, ['package'])).toBe(job?.dir);
+		expect(existsSync(join(job!.dir, 'job.json'))).toBe(true);
+		// Too few left: nothing to do
+		expect(await retrain(root, {python: 'py'})).toBeUndefined();
 	});
 });

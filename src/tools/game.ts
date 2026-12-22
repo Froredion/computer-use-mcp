@@ -6,10 +6,12 @@
  */
 
 import {
-	appendFileSync, mkdirSync, readFileSync, writeFileSync,
+	appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync,
 } from 'node:fs';
+import {spawn} from 'node:child_process';
+import {fileURLToPath} from 'node:url';
 import {homedir, tmpdir} from 'node:os';
-import {join} from 'node:path';
+import {dirname, join} from 'node:path';
 import type {CallToolResult} from '@modelcontextprotocol/sdk/types.js';
 import {jsonResult} from '../utils/response.js';
 import {helperCall} from '../utils/perceptionHelper.js';
@@ -18,7 +20,7 @@ import {
 	configuredDetector, resetDetector, type Detection, type Detector,
 } from '../utils/detector.js';
 import {
-	carryOver, labelAndTrain, parseClasses, type TrainJob,
+	carryOver, labelAndTrain, latestTraining, parseClasses, pendingFrames, retraining, retrainAt, trainingName, type ClassSpec, type TrainJob,
 } from '../utils/selfTrain.js';
 import {walkTo, reacquire, walkAdvice} from '../utils/walk.js';
 import {gameKey, turn} from '../utils/gameInput.js';
@@ -110,6 +112,7 @@ async function detectIn(det: Detector, region: {x: number; y: number; w: number;
 		writeFileSync(`${framesDir}/${Date.now()}.ppm`, Buffer.concat([Buffer.from(`P6 ${t.w} ${t.h} 255\n`), Buffer.from(data)]));
 	}
 
+	lastFrame = {w: t.w, h: t.h, data};
 	const found = await det.detect({w: t.w, h: t.h, data}, {threshold});
 	const k = region.w / t.w;
 	return {
@@ -121,6 +124,7 @@ async function detectIn(det: Detector, region: {x: number; y: number; w: number;
 }
 
 async function detect(ctx: GameContext): Promise<CallToolResult> {
+	switchToFinishedTraining();
 	const det = await requireDetector();
 	// The game's view if aim or walk_to found it, else the whole screen (distances are then rougher)
 	const region = ctx.knownView ?? {
@@ -144,6 +148,7 @@ async function detect(ctx: GameContext): Promise<CallToolResult> {
 
 async function walk(args: GameArgs, ctx: GameContext): Promise<CallToolResult> {
 	const {text, coordinate, distance, press, duration, timeout} = args;
+	const switched = switchToFinishedTraining();
 	const det = await requireDetector();
 	if (!text) {
 		throw new Error(`text required for walk_to: what to walk to, one of ${det.info.classes.join(', ')}`);
@@ -177,6 +182,7 @@ async function walk(args: GameArgs, ctx: GameContext): Promise<CallToolResult> {
 			key: gameKey,
 			sleep: sleepMs,
 			now: () => performance.now(),
+			snapshot: keepHardFrame,
 		}, {
 			cls: text, view: {w: view.w, h: view.h}, near, toward: Boolean(near), towardMs: (duration ?? 5) * 1000, stopAt: distance ?? 5, gain: walkGain, ...(det.info.distance?.[text] ? {} : {stopHeight: det.info.arrive?.[text] ?? 0.3}), timeoutMs: (timeout ?? 30) * 1000, pickScore: 0.5,
 		});
@@ -275,11 +281,14 @@ async function walk(args: GameArgs, ctx: GameContext): Promise<CallToolResult> {
 			frames: r.frames,
 			...(r.sidesteps ? {sidesteps: r.sidesteps} : {}),
 			...(r.searched_turns ? {searched_turns: r.searched_turns} : {}),
+			...(switched ? {detector: switched} : {}),
 		});
 	} finally {
 		if (streaming) {
 			await stopStream();
 		}
+
+		startRetraining();
 	}
 }
 
@@ -296,6 +305,87 @@ function learnArrival(det: Detector, cls: string, h: number): void {
 }
 
 let job: TrainJob | undefined;
+
+/*
+ * Learning as it goes (see selfTrain.ts). A model trained here (its folder has train.json: what it
+ * was taught) keeps the frames where a walk lost what it was following, the close-ups and angles it
+ * saw too few of. Once enough are kept, a retrain runs on its own, and the next walk or detect
+ * switches to the model it makes, in this session or a later one. COMPUTER_USE_MCP_LEARN=0: off.
+ */
+let lastFrame: {w: number; h: number; data: Uint8Array} | undefined;
+let lastKept = 0;
+
+/** Where the current model was trained (its trainings' root), if here and learning is on. */
+function learningRoot(): string | undefined {
+	const model = process.env.COMPUTER_USE_MCP_DETECTOR;
+	if (!model || !process.env.COMPUTER_USE_MCP_TRAINER_PYTHON || process.env.COMPUTER_USE_MCP_LEARN === '0' || !existsSync(join(dirname(model), 'train.json'))) {
+		return undefined;
+	}
+
+	return dirname(dirname(model));
+}
+
+function keepHardFrame(): void {
+	const f = lastFrame;
+	const root = learningRoot();
+	if (!f || !root || Date.now() - lastKept < 400) {
+		return;
+	}
+
+	lastKept = Date.now();
+	const dir = join(root, 'pending');
+	mkdirSync(dir, {recursive: true});
+	if (readdirSync(dir).length >= 300) {
+		return;
+	}
+
+	void sharp(Buffer.from(f.data), {raw: {width: f.w, height: f.h, channels: 3}}).jpeg({quality: 85}).toFile(join(dir, `${f.w}x${f.h}-${Date.now()}.jpg`)).catch(() => undefined);
+}
+
+/** Switch to a newer finished training than the model in use, keeping the sizes learned for arriving. Says what changed. */
+function switchToFinishedTraining(): string | undefined {
+	const current = process.env.COMPUTER_USE_MCP_DETECTOR;
+	let newer = job?.phase === 'done' && job.model && current !== job.model ? job.model : undefined;
+	const root = learningRoot();
+	if (!newer && root && current) {
+		const classes = (JSON.parse(readFileSync(join(dirname(current), 'train.json'), 'utf8')) as {specs: ClassSpec[]}).specs.map((c) => c.name);
+		const latest = latestTraining(root, classes);
+		if (latest && latest.slice(-24) > dirname(current).slice(-24)) {
+			newer = join(latest, 'model.onnx');
+		}
+	}
+
+	if (!newer) {
+		return undefined;
+	}
+
+	const old = current?.replace(/\.onnx$/i, '.json');
+	const fresh = newer.replace(/\.onnx$/i, '.json');
+	try {
+		const arrive = old && existsSync(old) ? (JSON.parse(readFileSync(old, 'utf8')) as {arrive?: Record<string, number>}).arrive : undefined;
+		if (arrive) {
+			writeFileSync(fresh, JSON.stringify({...JSON.parse(readFileSync(fresh, 'utf8')) as object, arrive}, undefined, 1));
+		}
+	} catch {}
+
+	process.env.COMPUTER_USE_MCP_DETECTOR = newer;
+	resetDetector();
+	return `switched to a detector retrained with the frames walks lost things in (${dirname(newer).split('/').pop()})`;
+}
+
+/** Enough frames kept from walks: start a retrain, as its own process (it outlives this session). */
+function startRetraining(): void {
+	const root = learningRoot();
+	if (!root || pendingFrames(root).files.length < retrainAt || retraining(root) || (job && (job.phase === 'labelling' || job.phase === 'training'))) {
+		return;
+	}
+
+	try {
+		const child = spawn(process.execPath, [fileURLToPath(new URL('../main.js', import.meta.url)), 'retrain', root], {detached: true, stdio: 'ignore', env: process.env});
+		child.on('error', () => undefined);
+		child.unref();
+	} catch {}
+}
 
 /** Turn, walk and step aside around the game, saving a frame of its view after each move. */
 async function collectFrames(view: Rect, dir: string, seconds: number): Promise<{files: string[]; size: {w: number; h: number}}> {
@@ -359,11 +449,8 @@ async function trainDetector(args: GameArgs, ctx: GameContext): Promise<CallTool
 			await sleepMs(2000);
 		}
 
-		if (job.phase === 'done' && job.model && process.env.COMPUTER_USE_MCP_DETECTOR !== job.model) {
-			// Use it from now on
-			process.env.COMPUTER_USE_MCP_DETECTOR = job.model;
-			resetDetector();
-		}
+		// Use it from now on
+		switchToFinishedTraining();
 
 		// Weak: scored low on the held-out frames, or learned from too few boxes to know it elsewhere (a class missing from them goes by its boxes alone)
 		const weak = job.classes.filter((k) => (job!.map50_by_class?.[k] ?? 1) < 0.7 || (job!.boxes_by_class?.[k] ?? 0) < 100);
@@ -386,8 +473,9 @@ async function trainDetector(args: GameArgs, ctx: GameContext): Promise<CallTool
 
 	const specs = parseClasses(args.text);
 	const root = process.env.COMPUTER_USE_MCP_TRAIN_DIR ?? join(homedir(), '.computer-use-mcp', 'detectors');
-	const dir = join(root, `${specs.map((c) => c.name).join('-').slice(0, 40)}-${new Date().toISOString().replaceAll(/[:.]/g, '-')}`);
+	const dir = join(root, trainingName(specs.map((c) => c.name)));
 	mkdirSync(join(dir, 'frames'), {recursive: true});
+	writeFileSync(join(dir, 'train.json'), JSON.stringify({specs}));
 	// Builds on the last training of the same things: its frames and labels come along
 	const earlier = carryOver(root, dir, specs.map((c) => c.name));
 	const view = await ctx.view();

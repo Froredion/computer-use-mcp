@@ -47,6 +47,21 @@ function setupSignalHandlers(cleanup: () => Promise<void>): void {
 		return;
 	}
 
+	// `computer-use-mcp retrain ROOT`: label the frames walks kept and train the game's detector again
+	// (started by the server on its own, detached, so it outlives the session)
+	if (process.argv[2] === 'retrain') {
+		const python = process.env.COMPUTER_USE_MCP_TRAINER_PYTHON;
+		if (!process.argv[3] || !python) {
+			console.error('usage: COMPUTER_USE_MCP_TRAINER_PYTHON=... computer-use-mcp retrain ROOT');
+			process.exit(2);
+		}
+
+		const {retrain} = await import('./utils/selfTrain.js');
+		const job = await retrain(process.argv[3], {python, ...(process.env.COMPUTER_USE_MCP_CLAUDE ? {claude: process.env.COMPUTER_USE_MCP_CLAUDE} : {})});
+		console.error(job ? `${job.phase}: ${job.dir}${job.error ? ` (${job.error})` : ''}` : 'nothing to retrain');
+		process.exit(job?.phase === 'failed' ? 1 : 0);
+	}
+
 	// `computer-use-mcp list` / `computer-use-mcp run NAME [param=value ...] [--show]`: replay saved
 	// workflows with no model involved, e.g. from a scheduler or a VM panel, in milliseconds instead
 	// of a model session's seconds per step

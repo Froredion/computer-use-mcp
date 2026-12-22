@@ -30,6 +30,8 @@ export type WalkDeps = {
 	now: () => number;
 	/** Called once a frame with what the loop saw and did (for debugging and bench logs). */
 	trace?: ((frame: Record<string, unknown>) => void) | undefined;
+	/** Called when the detector has just lost what it was following: the frame is one to learn from. */
+	snapshot?: (() => void) | undefined;
 };
 
 export type WalkOptions = {
@@ -671,6 +673,11 @@ export async function walkTo(deps: WalkDeps, opts: WalkOptions): Promise<WalkRes
 				};
 			} else if (next) {
 				vel = {x: 0, y: 0};
+			}
+
+			if ((!next && (lost === 1 || lost === 5 || lost === 12)) || (next && next.score < 0.45)) {
+				// Missed twice running (and while it stays missed), or barely seen: worth labelling and training on
+				deps.snapshot?.();
 			}
 
 			if (next) {
