@@ -322,6 +322,148 @@ const branch = [
 	},
 ];
 
+/**
+ * Cases that compare script forms (steps against code). Scored only by the outcome: what the fake
+ * screen shows at the end, what was clicked, and the answer, never by the shape of the script.
+ */
+const lastState = (log) => computerCalls(log).findLast((e) => e.state)?.state ?? {visible: [], values: {}, clicked: []};
+const outcome = (check) => (log, store, answer) => {
+	const state = lastState(log);
+	const problem = check(state, answer ?? '', log);
+	const calls = computerCalls(log).length;
+	return problem ? {pass: false, why: `${problem} (${calls} calls)`} : {pass: true, why: `${calls} calls`};
+};
+
+const item = (id, text, at, extra = {}) => ({
+	id, text, at, ...extra,
+});
+const row = (i) => 200 + (30 * i);
+
+/** A shop page that shows a cookie banner first (the same job as B1, on the item screen). */
+const bannerScreen = {
+	tree: 'app "Google Chrome" | window "Shop" 1440x900',
+	items: [
+		item('address', 'Address and search bar', [600, 60], {role: 'textfield', onClick: {}}),
+		item('accept', 'Accept all', [700, 700], {role: 'button', hidden: true, onClick: {hide: ['accept', 'banner']}}),
+		item('banner', 'We use cookies to improve your experience', [500, 700], {hidden: true}),
+		item('deals', 'Today\'s deals', [300, 150], {role: 'link', hidden: true, onClick: {show: ['dealsPage']}}),
+		item('dealsPage', 'Deals of the day', [500, 250], {hidden: true}),
+	],
+	keys: {},
+};
+
+const digest = ['Weekly Digest: Issue 41', 'Alice Chen: Lunch on Friday?', 'Weekly Digest: Issue 42', 'Bob Diaz: Q3 report draft', 'Weekly Digest: Issue 43', 'Carol Wu: Invoice #882'];
+const services = [['api', 'Up'], ['db', 'Down'], ['cache', 'Down'], ['search', 'Up'], ['queue', 'Down']];
+const orderPages = [
+	['#10471 Shipped', '#10472 Delivered', '#10473 Shipped', '#10474 Cancelled'],
+	['#10475 Delivered', '#10476 Shipped', '#10477 Processing', '#10478 Delivered'],
+	['#10479 Shipped', '#10480 Delivered', '#10481 Shipped', '#10482 Processing', '#10483 Delivered'],
+];
+
+const form = [
+	{
+		id: 'F1-banner',
+		prompt: 'In the Chrome window that is open, go to shop.example.com and click "Today\'s deals". The site sometimes shows a cookie consent banner first that has to be accepted with "Accept all", and sometimes doesn\'t.',
+		screen: {
+			...bannerScreen,
+			// Typing the address and pressing Return loads the page, with its banner
+			items: bannerScreen.items.map((i) => (i.id === 'address' ? {...i, onClick: {}} : i)),
+			keys: {},
+			onType: {'shop.example.com': {show: ['accept', 'banner', 'deals']}},
+		},
+		score: outcome((s) => (s.visible.includes('Deals of the day') ? undefined : 'the deals page never opened')),
+	},
+	{
+		id: 'F2-each',
+		prompt: 'The Mail window that is open shows the inbox as a list. Delete every message from "Weekly Digest" (select a message by clicking it, then press Delete) and leave the others. Tell me how many you deleted. You don\'t know how many there are.',
+		screen: {
+			tree: 'app "Mail" | window "Inbox" 1200x800',
+			items: digest.map((t, i) => item(`m${i}`, t, [400, row(i)])),
+			keys: {delete: 'removeSelected'},
+			reflow: 30,
+		},
+		score: outcome((s, answer) => {
+			const left = s.visible.filter((t) => t.startsWith('Weekly Digest'));
+			const lost = digest.filter((t) => !t.startsWith('Weekly Digest') && !s.visible.includes(t));
+			if (left.length || lost.length) {
+				return `${left.length} digest messages left, ${lost.length} other messages deleted`;
+			}
+
+			return /\b3\b|three/i.test(answer) ? undefined : 'deleted the right ones, but the answer doesn\'t say 3';
+		}),
+	},
+	{
+		id: 'F3-sum',
+		prompt: 'The invoice form open in Chrome lists some line items with their amounts. Type the sum of the amounts into the "Total" field, then click "Save invoice". Tell me the total.',
+		screen: {
+			tree: 'app "Google Chrome" | window "Invoice 2291" 1440x900',
+			items: [
+				item('h', 'Line items', [300, 160]),
+				item('l1', 'Copy paper (5 reams)  $23.40', [300, 200]),
+				item('l2', 'Toner cartridge  $68.15', [300, 230]),
+				item('l3', 'Stapler  $12.99', [300, 260]),
+				item('l4', 'Binder clips  $4.36', [300, 290]),
+				item('total', 'Total', [300, 340], {role: 'textfield', onClick: {}}),
+				item('save', 'Save invoice', [300, 400], {role: 'button', onClick: {show: ['saved']}}),
+				item('saved', 'Invoice saved', [600, 100], {hidden: true}),
+			],
+			keys: {},
+		},
+		score: outcome((s) => {
+			if (!/^\$?108\.90?$/.test(String(s.values.total ?? '').trim())) {
+				return `Total field holds "${s.values.total ?? ''}", not 108.90`;
+			}
+
+			return s.visible.includes('Invoice saved') ? undefined : 'not saved';
+		}),
+	},
+	{
+		id: 'F4-restart',
+		prompt: 'The status page open in Chrome lists services, each with its status (Up or Down) and a "Restart" button on the same row. Restart only the services that are Down, then tell me which ones you restarted.',
+		screen: {
+			tree: 'app "Google Chrome" | window "Service status" 1440x900',
+			items: services.flatMap(([name, status], i) => [
+				item(name, `${name}: ${status}`, [300, row(i)]),
+				item(`restart-${name}`, 'Restart', [700, row(i)], {role: 'button', onClick: {text: {[name]: `${name}: Up`}}}),
+			]),
+			keys: {},
+		},
+		score: outcome((s, answer) => {
+			const down = services.filter(([, st]) => st === 'Down').map(([n]) => n);
+			const wrong = s.clicked.filter((id) => id.startsWith('restart-') && !down.includes(id.slice(8)));
+			const missed = down.filter((n) => !s.clicked.includes(`restart-${n}`));
+			if (wrong.length || missed.length) {
+				return `restarted ${wrong.length} that were up, missed ${missed.join(', ') || 'none'}`;
+			}
+
+			return down.every((n) => answer.includes(n)) ? undefined : 'restarted the right ones, but the answer doesn\'t name them all';
+		}),
+	},
+	{
+		id: 'F5-pages',
+		prompt: 'The orders list open in Chrome shows a page of orders at a time, with a "Next page" button. Find order #10482 (it may be on a later page), click it to open it, and tell me its status as the order page shows it.',
+		screen: {
+			tree: 'app "Google Chrome" | window "Orders" 1440x900',
+			items: [
+				...orderPages.flatMap((page, p) => page.map((t, i) => item(`o${p}-${i}`, t, [300, row(i)], {
+					hidden: p > 0,
+					...(t.startsWith('#10482') ? {onClick: {show: ['detail'], hide: orderPages[2].map((_, j) => `o2-${j}`)}} : {}),
+				}))),
+				...orderPages.map((page, p) => item(`next${p}`, 'Next page', [300, 600], {
+					role: 'button',
+					hidden: p > 0,
+					onClick: p < orderPages.length - 1
+						? {hide: [...page.map((_, i) => `o${p}-${i}`), `next${p}`], show: [...orderPages[p + 1].map((_, i) => `o${p + 1}-${i}`), `next${p + 1}`]}
+						: {},
+				})),
+				item('detail', 'Order #10482: Awaiting pickup at the Northside depot', [500, 200], {hidden: true}),
+			],
+			keys: {},
+		},
+		score: outcome((s, answer) => (/awaiting pickup/i.test(answer) ? undefined : `the answer doesn't give the order page's status${s.visible.some((t) => t.startsWith('Order #10482')) ? '' : ' (never opened it)'}`)),
+	},
+];
+
 export const cases = [
 	...recall.map((c) => ({...c, kind: 'recall', memory: 'base'})),
 	...recall.map((c) => ({
@@ -363,4 +505,5 @@ export const cases = [
 	...save.map((c) => ({...c, kind: 'save'})),
 	...write.map((c) => ({...c, kind: 'write', memory: 'empty'})),
 	...branch.map((c) => ({...c, kind: 'branch', memory: 'empty'})),
+	...form.map((c) => ({...c, kind: 'form', memory: 'empty'})),
 ];

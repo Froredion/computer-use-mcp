@@ -13,7 +13,9 @@ import {StdioServerTransport} from '@modelcontextprotocol/sdk/server/stdio.js';
 import {createServer} from '../../dist/index.js';
 import {fillParams} from '../../dist/utils/memory.js';
 import {Learner} from '../../dist/utils/learning.js';
-import {runScript, validateScript} from '../../dist/utils/script.js';
+import {runScript, scriptForm, validateScript} from '../../dist/utils/script.js';
+import {runCode} from '../../dist/utils/scriptCode.js';
+import {itemsScreen} from './items.mjs';
 import {compileSequence, sequenceSchema} from '../../dist/utils/sequence.js';
 import {cases} from './cases.mjs';
 
@@ -31,6 +33,8 @@ let calls = 0;
 let invalid = 0;
 let scrolls = 0;
 const visible = new Set(screen.visible ?? []);
+// Cases that compare script forms use a screen of placed items (items.mjs)
+const items = screen.items ? itemsScreen(screen) : undefined;
 
 let learner;
 let memory;
@@ -103,6 +107,11 @@ function affect(step) {
 
 /** One faked action, as the real computer tool would answer it. Throws like the real one. */
 function act(step) {
+	if (items) {
+		log({tool: 'act', step});
+		return items.act(step);
+	}
+
 	switch (step.action) {
 		case 'find': {
 			const hit = lookup(step.text);
@@ -160,6 +169,10 @@ const scriptDeps = {
 		return act(step);
 	},
 	async textShown(step) {
+		if (items) {
+			return items.shown(step);
+		}
+
 		return Boolean(lookup(step.text, step.gone ? true : undefined));
 	},
 	async pixelHex() {
@@ -193,6 +206,29 @@ async function fakeComputer(a) {
 
 	switch (a.action) {
 		case 'run_script': {
+			if (scriptForm() !== 'both' && (scriptForm() === 'steps' ? a.code : a.script) !== undefined) {
+				return fail(scriptForm() === 'steps' ? 'run_script takes script (a list of steps) here, not code' : 'run_script takes code (JavaScript) here, not script');
+			}
+
+			if (a.code !== undefined) {
+				let result;
+				try {
+					result = await runCode(a.code, scriptDeps, {space});
+				} catch (error) {
+					invalid += 1;
+					return fail(error.message);
+				}
+
+				const {fail_tree: failTree, ...summary} = result;
+				delete summary.trees;
+				const out = text(summary);
+				if (failTree) {
+					out.content.push({type: 'text', text: `ui_tree when it failed:\n${failTree}`});
+				}
+
+				return withApp(out, learner.currentApp);
+			}
+
 			let steps = a.script;
 			if (a.workflow !== undefined) {
 				const w = memory.getWorkflow(a.workflow);
@@ -281,6 +317,7 @@ tools.computer.handler = async (args) => {
 	const result = await fakeComputer(args);
 	log({
 		tool: 'computer', args, invalid, result: result.content.map((c) => c.text).join('\n---\n').slice(0, 2000), error: Boolean(result.isError),
+		...(items ? {state: items.state()} : {}),
 	});
 	return result;
 };

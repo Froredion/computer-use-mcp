@@ -27,3 +27,25 @@ node eval/memory/run.mjs --model claude-haiku-5-5     # another model
 
 Each run's call log and memory directory stay in a temp folder named in `results.jsonl` (`run_dir`).
 Costs a few cents per run.
+
+## Script forms: steps against code
+
+`--kinds form --forms steps,code,both` runs each `form` case with run_script offered as a step list,
+as JavaScript (`code`), or either (`COMPUTER_USE_MCP_SCRIPT_FORM`). Those cases use a fake screen of
+placed items (`items.mjs`): a list to delete from (rows move up after each delete, so stale
+coordinates miss), an invoice to total, services to restart only where Down, orders over pages, a
+cookie banner. They're scored only by the outcome (the screen at the end and the answer), never by
+the script's shape.
+
+2026-12-23, Sonnet 5.5, 4 runs per case and form, all 60 passed:
+
+| Form | Calls per job | Turns | Cost | Time |
+| --- | --- | --- | --- | --- |
+| steps | 4.6 | 5.7 | $0.029 | 8 s |
+| code | 2.4 | 3.4 | $0.024 | 6 s |
+| both offered | 3.6 | 4.7 | $0.031 | 7 s |
+
+Code took half the calls, most on paging (1.3 calls against 5.3) and the banner (1.3 against 4.0).
+Offered both, the model picked code about half the time and still looked around first, so it landed
+between the two. On the real-screen work bench (bench/work, 2 runs each) the model mostly didn't
+script at all (9 of 12 runs made no run_script call), so that bench doesn't yet tell the forms apart.

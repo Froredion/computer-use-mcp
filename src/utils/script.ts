@@ -15,6 +15,17 @@ import {compileSequence, sequenceSchema} from './sequence.js';
  * tools/computer.ts supplies the real actions.
  */
 
+export type ScriptForm = 'steps' | 'code' | 'both';
+
+/**
+ * How run_script takes a job: as a step list, as JavaScript (code), or either (the default).
+ * COMPUTER_USE_MCP_SCRIPT_FORM picks one, for comparing them in the benchmarks.
+ */
+export function scriptForm(env: Record<string, string | undefined> = process.env): ScriptForm {
+	const v = env.COMPUTER_USE_MCP_SCRIPT_FORM;
+	return v === 'steps' || v === 'code' ? v : 'both';
+}
+
 export const maxScriptSteps = 200;
 export const maxScriptMs = 120_000;
 /** Cap on one ui_tree's text in a script result, and on the tree returned after a failure. */

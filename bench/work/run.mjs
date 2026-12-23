@@ -7,6 +7,8 @@
 //   npm run build && node bench/work/run.mjs [--reps 3] [--only A1] [--model claude-sonnet-5-5]
 //       [--conditions plain,cold,warm] [--trace-dir DIR]
 //   plain: only the basic computer-use actions (a baseline); cold: every feature, empty memory; warm: what cold left
+//   cold-steps, cold-code, cold-both (and warm-…): the same with run_script offered as a step list, as JavaScript, or either
+//   (COMPUTER_USE_MCP_SCRIPT_FORM); each form keeps its own memory, so one form's kept scripts never reach another
 //
 // It drives this computer's screen and quits the task's apps between runs, so it refuses to start
 // while one of them is already open.
@@ -47,6 +49,9 @@ const claude = resolveClaude();
 const sleep = async (ms) => new Promise((r) => {
 	setTimeout(r, ms);
 });
+
+/** The script form a condition names ("cold-code" → "code"), if any. */
+const formOf = (condition) => /-(steps|code|both)$/.exec(condition)?.[1];
 
 const running = (app) => Boolean(sh('pgrep', ['-x', app.process]));
 const quit = (app) => sh('pkill', ['-x', app.process]);
@@ -99,6 +104,7 @@ async function runOne(task, condition, rep, memoryDir) {
 		...(traceDir ? {COMPUTER_USE_MCP_TRACE_DIR: traceDir} : {}),
 		// plain: the baseline, basic actions only (screenshot, mouse, keyboard), each returning a screenshot
 		...(condition === 'plain' ? {COMPUTER_USE_MCP_PLAIN: '1'} : {}),
+		...(formOf(condition) ? {COMPUTER_USE_MCP_SCRIPT_FORM: formOf(condition)} : {}),
 	};
 	const mcpConfig = join(runDir, 'mcp.json');
 	writeFileSync(mcpConfig, JSON.stringify({mcpServers: {cu: {command: process.execPath, args: [server], env}}}));
@@ -165,6 +171,7 @@ async function runOne(task, condition, rep, memoryDir) {
 	const record = {
 		task: task.id,
 		condition,
+		...(formOf(condition) ? {form: formOf(condition)} : {}),
 		rep,
 		model,
 		pass: checked.pass,
@@ -175,6 +182,7 @@ async function runOne(task, condition, rep, memoryDir) {
 		tool_calls: toolUses.length,
 		screenshots: toolUses.filter((u) => u.input?.action === 'get_screenshot').length,
 		scripts: toolUses.filter((u) => u.input?.action === 'run_script').length,
+		code_scripts: toolUses.filter((u) => u.input?.action === 'run_script' && u.input?.code !== undefined).length,
 		actions: toolUses.map((u) => u.input?.action ?? u.name).join(','),
 		turns: final?.num_turns,
 		cost_usd: final?.total_cost_usd,
@@ -215,11 +223,16 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
 	const records = [];
 	for (const task of tasks) {
 		for (let rep = 1; rep <= reps; rep++) {
-			// A fresh memory for the cold run; the warm run reuses what the cold run left
-			const memoryDir = mkdtempSync(join(tmpdir(), 'cu-work-memory-'));
+			// A fresh memory for the cold run; the warm run reuses what the cold run (of the same form) left
+			const memories = new Map();
 			for (const condition of conditions) {
+				const form = formOf(condition) ?? '';
+				if (!memories.has(form)) {
+					memories.set(form, mkdtempSync(join(tmpdir(), 'cu-work-memory-')));
+				}
+
 				// eslint-disable-next-line no-await-in-loop
-				records.push(await runOne(task, condition, rep, memoryDir));
+				records.push(await runOne(task, condition, rep, memories.get(form)));
 			}
 		}
 	}
@@ -229,7 +242,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
 		console.log(`\n${task}`);
 		for (const c of conditions) {
 			const rs = records.filter((r) => r.task === task && r.condition === c);
-			console.log(`  ${c.padEnd(6)} ${rs.filter((r) => r.pass).length}/${rs.length} pass  ${avg(rs, (r) => r.wall_s).toFixed(0)} s (Claude ${avg(rs, (r) => r.claude_s).toFixed(0)} s, tools ${avg(rs, (r) => r.tool_s).toFixed(0)} s)  ${avg(rs, (r) => r.tool_calls).toFixed(1)} calls  $${avg(rs, (r) => r.cost_usd).toFixed(2)}`);
+			console.log(`  ${c.padEnd(10)} ${rs.filter((r) => r.pass).length}/${rs.length} pass  ${avg(rs, (r) => r.wall_s).toFixed(0)} s (Claude ${avg(rs, (r) => r.claude_s).toFixed(0)} s, tools ${avg(rs, (r) => r.tool_s).toFixed(0)} s)  ${avg(rs, (r) => r.tool_calls).toFixed(1)} calls  $${avg(rs, (r) => r.cost_usd).toFixed(2)}`);
 		}
 	}
 }
