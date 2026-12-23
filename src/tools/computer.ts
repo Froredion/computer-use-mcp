@@ -28,8 +28,9 @@ import {
 	clickText, find, findText, focusApp, getTree, pixel, settleScreen, uiTree, waitFor, type ClickButton,
 } from '../utils/perceptionActions.js';
 import {
-	runScript, scriptActions, validateScript, type ResolvedStep, type ScriptDeps, type ScriptResult,
+	runScript, scriptActions, validateScript, type ResolvedStep, type ScriptDeps, type ScriptResult, type ScriptStep,
 } from '../utils/script.js';
+import {maxCodeCalls, runCode} from '../utils/scriptCode.js';
 import {assertPerceptionSupported, helperCall} from '../utils/perceptionHelper.js';
 import {
 	aimLoop, findView, viewJumped, type Gain,
@@ -176,7 +177,7 @@ const actionDescription = `The action:
 * paste (text): put text in through the clipboard with one ⌘V/Ctrl+V, far faster than type for long text; the clipboard is restored after
 * clipboard_get, clipboard_set (text)
 * app_script (text: the script; language: applescript, jxa or powershell, default for the platform): run it and return its output (unless the server turns it off)
-* run_script: a whole job in one call (see script). run_sequence: timed, simultaneous input (see sequence)
+* run_script: a whole job in one call (see script, or code to write it as JavaScript). run_sequence: timed, simultaneous input (see sequence)
 * run_subgoal (subgoals: [{target, value?}], app optional): fill and press labelled controls by their labels, without coordinates or screenshots: a text field gets value typed, a dropdown or radio group gets the option named value, a checkbox gets true/false, a button or link (no value) is pressed. Each control is read back to check it. Stops at the first one it isn't sure of (no match, two matches, risky button like Delete/Send/Pay unless risky_ok, value didn't stick) and returns the candidates and the window's outline, so you can do that step yourself and carry on. text: wait for this text after the last subgoal
 ui_tree, find, click_text, wait_for, pixel and focus_app work on macOS and Windows.${detectorOn()
 	? `
@@ -202,6 +203,11 @@ A step is any single action except get_screenshot, run_script and run_sequence, 
 Any step may have optional: true (carry on if it fails), retry: N (try again up to N times, 0.5 s apart), timeout (s; for wait_for how long to wait, default 10), note (overlay caption), and on find, click_text, wait_for or get_cursor_position save_as: "name" to use its centre later as coordinate "$name" (on pixel: its colour, for assert pixel.color "$name").
 Checked before anything runs (max 200 steps counting nested ones, 120 s). Stops at the first failing step that isn't optional and returns failed_step (failed_at: the path inside blocks, e.g. "3.then.1"), error and the window's ui_tree (on_fail_screenshot: true adds a small screenshot). On success: each step's time, plus what find, pixel and ui_tree steps returned. End with a wait_for or assert that proves the job worked.
 Example: [{"action": "key", "text": "cmd+l"}, {"action": "type", "text": "info.cern.ch\\n"}, {"action": "click_text", "text": "Browse the first website", "role": "link", "timeout": 15}, {"action": "wait_for", "text": "World Wide Web"}]`;
+
+const codeDescription = `For run_script, instead of script: the job as JavaScript, when it branches, loops or works with what it reads. Each action is an async function taking its main field(s), then an options object with any other field: key(text), type(text), key_down/key_up(text), hold_key(text, duration), left_click/right_click/double_click/triple_click/mouse_move/pixel(coordinate?), mouse_move_relative(offset), left_click_drag(coordinate, {start_coordinate}), scroll(coordinate, "down:600"), wait(seconds), find/click_text/wait_for(text, {role, app, window, timeout…}), wait_for({any: ["A", "B"]}), assert(text, {gone}) or assert({pixel: {coordinate, color}}), focus_app(app), open(target), paste(text), clipboard_get(), clipboard_set(text), app_script(text, {language}), ui_tree(), get_cursor_position(), sequence(tracks), detect(), walk_to(text, {press}); act({action, ...}) runs any. Every option works as on a step (timeout, retry, optional, note).
+They return: find an array of matches ({text, role, center, ...}), click_text the match clicked, pixel "#rrggbb", get_cursor_position [x, y], clipboard_get and app_script their text, ui_tree the outline as text, detect the objects; others their result. A failed action throws (catch it to carry on); log(...) adds a line to the result's logs, and what the code returns comes back as return_value. Use if, for/while and try/catch for control flow; there is no require, timers or eval.
+Top-level await and return work. Checked for syntax before anything runs, max ${maxCodeCalls} actions and 120 s. An error not caught stops it like a failed step: failed_step (which call, from 0), error (a code error gives its line) and the window's ui_tree.
+Example: const hits = await find("Accept cookies", {role: "button"}); if (hits.length) await left_click(hits[0].center); for (let i = 0; i < 8 && !(await find("Privacy & Security")).length; i++) await scroll([700, 500], "down:600"); await click_text("Privacy & Security"); await wait_for("Location Services");`;
 
 const toolDescription = `Control this computer's mouse, keyboard and screen. Coordinates are screenshot pixels (the size get_screenshot returns).
 * Find and check things as text: ui_tree, find, click_text, wait_for and pixel answer in milliseconds without an image. Take a screenshot to see layout or images, or when they find nothing.
@@ -277,6 +283,7 @@ export function registerComputer(server: McpServer, memory = new MemoryStore(), 
 				duration: z.number().positive().max(300).optional().describe('Seconds: hold_key and wait (max 10), walk_to toward a spot, train_detector (looking around)'),
 				// Loose here to keep the tool definition short; the handler checks the full schemas
 				sequence: z.object({tracks: z.array(z.array(z.looseObject({action: z.enum(stepActions)})))}).optional().describe(sequenceDescription),
+				code: z.string().optional().describe(codeDescription),
 				script: z.array(z.looseObject({action: z.enum(scriptActions, {error: (i) => (i.input === 'get_screenshot' ? 'get_screenshot can\'t be a script step: end the script with detect, find, wait_for or assert to see the result, or use on_fail_screenshot' : undefined)})})).optional().describe(scriptDescription),
 				subgoals: z.array(z.object({
 					target: z.string().min(1).describe('The control\'s label as shown; for radio buttons, the group\'s label'),
@@ -320,13 +327,37 @@ export function registerComputer(server: McpServer, memory = new MemoryStore(), 
 			}
 
 			const a = args as ActionArgs & {
-				script?: unknown; workflow?: string; params?: Record<string, string>; on_fail_screenshot?: boolean; show?: boolean; real_mouse_glide?: boolean; goal?: string; note?: string; pace_ms?: number; hold_ms?: number;
+				script?: unknown; code?: string; workflow?: string; params?: Record<string, string>; on_fail_screenshot?: boolean; show?: boolean; real_mouse_glide?: boolean; goal?: string; note?: string; pace_ms?: number; hold_ms?: number;
 			};
 			const space = await getSpace();
 			const show = new Presenter(overlaySettings(a));
 			const pace = paceSettings(a);
 			const goal = a.goal?.trim() || undefined;
 			await show.ready();
+			if (a.action === 'run_script' && a.code !== undefined) {
+				if (a.script !== undefined || a.workflow !== undefined) {
+					throw new Error('Pass code, script or workflow, only one of them');
+				}
+
+				const executed: ScriptStep[] = [];
+				const traced = trace.startScript();
+				const watched = await snapshot();
+				const result = await runCode(a.code, scriptDeps(space, show, {goal, pace, traced}), {
+					space,
+					executed,
+					onValidated(v) {
+						if (v.usesPerception) {
+							assertPerceptionSupported();
+						}
+					},
+					onFailScreenshot: a.on_fail_screenshot,
+					paceMs: pace.paceMs,
+					holdMs: pace.holdMs,
+				});
+				traceScriptEnd(traced, executed, result, undefined);
+				return withChanges(withAppMemory(scriptResultToTool(result), learner.firstUse(learner.currentApp)), result.ok ? watched : undefined, space);
+			}
+
 			if (a.action === 'run_script') {
 				const saved = a.workflow === undefined ? undefined : memory.getWorkflow(a.workflow);
 				if (a.workflow !== undefined && !saved) {
@@ -339,7 +370,7 @@ export function registerComputer(server: McpServer, memory = new MemoryStore(), 
 
 				const script = saved ? fillParams(saved.steps, a.params ?? {}, saved.params) : a.script;
 				if (script === undefined) {
-					throw new Error('script ([step, ...]) or workflow (a saved workflow\'s name) required for run_script');
+					throw new Error('script ([step, ...]), code (JavaScript) or workflow (a saved workflow\'s name) required for run_script');
 				}
 
 				const validated = validateScript(script, space);
@@ -1393,15 +1424,16 @@ function scriptDeps(space: ScreenSpace, show: Presenter, {goal, pace, traced}: {
 			}
 
 			if (pace.holdMs > 0) {
-				show.caption(`Starting: ${total} ${total === 1 ? 'step' : 'steps'}`);
+				// Code (total 0) doesn't know its steps in advance
+				show.caption(total ? `Starting: ${total} ${total === 1 ? 'step' : 'steps'}` : 'Starting');
 			}
 		},
 		onStep(i, total, step) {
 			const sequenceMs = step.action === 'sequence' ? compileSequence({tracks: step.tracks!}, space).durationMs : undefined;
-			show.caption(narrate(step, sequenceMs), {progress: {i, total}});
+			show.caption(narrate(step, sequenceMs), total ? {progress: {i, total}} : {});
 		},
 		onEnd(result) {
-			show.caption(outcomeCaption(result, goal, steps), {tone: result.ok ? 'done' : 'failed', ttl: outcomeTtl(pace)});
+			show.caption(outcomeCaption(result, goal, steps || result.steps.length), {tone: result.ok ? 'done' : 'failed', ttl: outcomeTtl(pace)});
 			if (goal) {
 				show.goal(`Goal: ${goal}`, outcomeTtl(pace));
 			}
@@ -1439,7 +1471,7 @@ function scriptResultToTool(r: ScriptResult & {workflow?: string; kept_as?: stri
 	}
 
 	if (failTree) {
-		content.push({type: 'text', text: `ui_tree of the frontmost window when step ${r.failed_step} failed:\n${failTree}`});
+		content.push({type: 'text', text: `ui_tree of the frontmost window when ${r.failed_step === undefined ? 'it' : `step ${r.failed_step}`} failed:\n${failTree}`});
 	}
 
 	if (shot) {

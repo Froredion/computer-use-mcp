@@ -420,7 +420,11 @@ export type ScriptDeps = {
 };
 
 /** One step that ran. `i` is the top-level step; `at` is the full path of a step inside a block ("4.then.1", "6.steps.0#3" for a repeat's 3rd pass). */
-export type StepRecord = {i: number; at?: string; action: ScriptAction; ms: number; result?: unknown; skipped?: string};
+export type StepRecord = {
+	i: number; at?: string; action: ScriptAction; ms: number; result?: unknown; skipped?: string;
+	/** A call from code that failed and whose error the code caught. */
+	caught?: string;
+};
 
 export type ScriptResult = {
 	ok: boolean;
@@ -560,18 +564,45 @@ async function withTimeout<T>(p: Promise<T>, ms: number, deadline: () => Deadlin
  * Run a validated script. Never throws for a failing step: the result says which step failed and
  * why, with the frontmost window's ui_tree so the model can recover in one more call.
  */
-export async function runScript(
-	script: ValidatedScript,
-	deps: ScriptDeps,
-	opts: {
-		onFailScreenshot?: boolean | undefined;
-		maxMs?: number;
-		/** Pause after each step that didn't stop the script (demo pace), so its caption can be read. */
-		paceMs?: number | undefined;
-		/** Pause before the first step and after the outcome is shown. */
-		holdMs?: number | undefined;
-	} = {},
-): Promise<ScriptResult> {
+export async function runScript(script: ValidatedScript, deps: ScriptDeps, opts: RunOptions = {}): Promise<ScriptResult> {
+	const run = await startRun(deps, opts, script.steps.length);
+	let failure: RunFailure | undefined;
+	try {
+		await run.runBlock(script.steps, '', undefined);
+	} catch (error) {
+		if (!(error instanceof BlockFailure)) {
+			throw error;
+		}
+
+		failure = {
+			i: error.top, at: error.at, action: error.action, error: error.message,
+		};
+	}
+
+	return run.finish(failure);
+}
+
+export type RunOptions = {
+	onFailScreenshot?: boolean | undefined;
+	maxMs?: number;
+	/** Pause after each step that didn't stop the script (demo pace), so its caption can be read. */
+	paceMs?: number | undefined;
+	/** Pause before the first step and after the outcome is shown. */
+	holdMs?: number | undefined;
+	/** Return ui_tree steps' text with the result (default). Code gets it as a value instead. */
+	keepTrees?: boolean | undefined;
+};
+
+/** What stopped a run: the step (top-level index and full path) and why. A code error has no action. */
+export type RunFailure = {i?: number | undefined; at?: string | undefined; action?: ScriptAction | undefined; error: string};
+
+export {BlockFailure, Deadline};
+
+/**
+ * The state of one run (saved values, held keys, records, the clock) and how to run steps in it.
+ * runScript drives it with a step list; runCode (scriptCode.ts) with calls from JavaScript.
+ */
+export async function startRun(deps: ScriptDeps, opts: RunOptions, total: number) {
 	const maxMs = opts.maxMs ?? maxScriptMs;
 	const t0 = deps.now();
 	const elapsed = () => Math.round(deps.now() - t0);
@@ -590,7 +621,6 @@ export async function runScript(
 		pausedMs += deps.now() - p0;
 	};
 
-	const total = script.steps.length;
 	deps.onStart?.(total);
 	await pause(opts.holdMs);
 	const saved = new Map<string, Saved>();
@@ -598,7 +628,6 @@ export async function runScript(
 	let leftHeld = false;
 	const records: StepRecord[] = [];
 	const trees: {i: number; text: string}[] = [];
-	let failure: {i: number; at: string; action: ScriptAction; error: string} | undefined;
 
 	const resolvePoint = (v: number[] | string | undefined): [number, number] | undefined => {
 		if (!isRef(v)) {
@@ -766,8 +795,11 @@ export async function runScript(
 		return out;
 	};
 
-	/** Run one step with its retries, saving and recording it. Throws a BlockFailure if it fails and isn't optional. */
-	const runOne = async (step: ScriptStep, top: number, at: string): Promise<void> => {
+	/**
+	 * Run one step with its retries, saving and recording it, and return what its action returned
+	 * (undefined when an optional step was skipped). Throws a BlockFailure if it fails and isn't optional.
+	 */
+	const runOne = async (step: ScriptStep, top: number, at: string): Promise<unknown> => {
 		const s0 = deps.now();
 		try {
 			for (let attempt = 0; ; attempt++) {
@@ -805,7 +837,7 @@ export async function runScript(
 					}
 
 					records.push(record);
-					return;
+					return raw;
 				} catch (error) {
 					// A failure inside a block has already been through its own step's retries
 					const retryable = !(error instanceof BlockFailure) && !(error instanceof Deadline && error.script);
@@ -830,6 +862,7 @@ export async function runScript(
 			records.push({
 				i: top, ...(at === String(top) ? {} : {at}), action: step.action, ms: Math.round(deps.now() - s0), skipped: message,
 			});
+			return undefined;
 		}
 	};
 
@@ -849,63 +882,58 @@ export async function runScript(
 		}
 	};
 
-	try {
-		await runBlock(script.steps, '', undefined);
-	} catch (error) {
-		if (!(error instanceof BlockFailure)) {
-			throw error;
-		}
-
-		failure = {
-			i: error.top, at: error.at, action: error.action, error: error.message,
-		};
-	}
-
+	/** Release what's held, report, and hold the outcome on screen. `extra` is merged into the result. */
+	const finish = async (failure: RunFailure | undefined, extra: Partial<ScriptResult> = {}): Promise<ScriptResult> => {
 	// Release what the script left held, in reverse order; a failing release doesn't stop the rest
-	const released: string[] = [];
-	for (const key of [...heldKeys].reverse()) {
+		const released: string[] = [];
+		for (const key of [...heldKeys].reverse()) {
 		// eslint-disable-next-line no-await-in-loop
-		await deps.releaseKey(key).catch(() => undefined);
-		released.push(key);
-	}
-
-	if (leftHeld) {
-		await deps.releaseLeftButton().catch(() => undefined);
-		released.push('left button');
-	}
-
-	const base = {
-		elapsed_ms: elapsed(), steps: records, trees, ...(released.length ? {released} : {}),
-	};
-	const finish = async (result: ScriptResult) => {
-		deps.onEnd?.(result);
-		await pause(opts.holdMs);
-		result.elapsed_ms = elapsed();
-		if (pausedMs > 0) {
-			result.paused_ms = Math.round(pausedMs);
+			await deps.releaseKey(key).catch(() => undefined);
+			released.push(key);
 		}
 
-		return result;
+		if (leftHeld) {
+			await deps.releaseLeftButton().catch(() => undefined);
+			released.push('left button');
+		}
+
+		const base = {
+			elapsed_ms: elapsed(), steps: records, trees, ...(released.length ? {released} : {}), ...extra,
+		};
+		const done = async (result: ScriptResult) => {
+			deps.onEnd?.(result);
+			await pause(opts.holdMs);
+			result.elapsed_ms = elapsed();
+			if (pausedMs > 0) {
+				result.paused_ms = Math.round(pausedMs);
+			}
+
+			return result;
+		};
+
+		if (!failure) {
+			return done({ok: true, ...base});
+		}
+
+		const result: ScriptResult = {
+			ok: false,
+			...(failure.i === undefined ? {} : {failed_step: failure.i}),
+			...(failure.at === undefined || failure.at === String(failure.i) ? {} : {failed_at: failure.at}),
+			...(failure.action ? {failed_action: failure.action} : {}),
+			error: failure.error,
+			steps_done: records.filter((r) => !r.skipped).length,
+			...base,
+		};
+		result.fail_tree = await deps.failureTree().then((t) => clip(t, maxFailTreeChars), (error: unknown) => `(ui_tree unavailable: ${(error as Error).message})`);
+
+		if (opts.onFailScreenshot && deps.screenshot) {
+			result.fail_screenshot = await deps.screenshot().catch(() => undefined);
+		}
+
+		return done(result);
 	};
 
-	if (!failure) {
-		return finish({ok: true, ...base});
-	}
-
-	const result: ScriptResult = {
-		ok: false,
-		failed_step: failure.i,
-		...(failure.at === String(failure.i) ? {} : {failed_at: failure.at}),
-		failed_action: failure.action,
-		error: failure.error,
-		steps_done: records.filter((r) => !r.skipped).length,
-		...base,
+	return {
+		runOne, runBlock, finish, pause, records, remainingMs: () => maxMs - (deps.now() - t0 - pausedMs), maxMs,
 	};
-	result.fail_tree = await deps.failureTree().then((t) => clip(t, maxFailTreeChars), (error: unknown) => `(ui_tree unavailable: ${(error as Error).message})`);
-
-	if (opts.onFailScreenshot && deps.screenshot) {
-		result.fail_screenshot = await deps.screenshot().catch(() => undefined);
-	}
-
-	return finish(result);
 }
