@@ -100,3 +100,18 @@ recorded as `waiting_s` and taken out. The app shows no tokens or cost. 2026-12-
 
 Mean 157 s (median 115 s), against 79 s (plain) and 64 s (cold) with this server. A2 can't run there:
 the app gives computer use view-only access to browsers and does web work in its own browser.
+
+### A3-helpdesk, by script form
+
+2026-12-24, Sonnet 5.5, 3 runs each (`--conditions cold-steps,cold-code,cold-both`):
+
+| Form | Pass | Time | Calls | run_script calls | Cost |
+| --- | --- | --- | --- | --- | --- |
+| steps | 2/3 (one missed an escalation: 29/30) | 60 s | 27.7 | 0 | $0.17 |
+| code | 3/3 | 61 s | 22.0 | 1.3 | $0.15 |
+| both offered | 3/3 | 58 s | 21.0 | 1.3 | $0.16 |
+
+On a real screen the model mostly doesn't script, whatever the form: 5 of 9 runs made no run_script
+call and went screenshot, click, screenshot, click. The one run that scripted the whole job (both
+offered, step lists) took 8 calls and 51 s. So here the form matters less than getting the model to
+script at all; in the eval, where screenshots show nothing, it always does.
