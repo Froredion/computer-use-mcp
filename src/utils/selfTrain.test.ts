@@ -65,7 +65,8 @@ describe('labelAndTrain', () => {
 
 				onLine?.('Ultralytics noise');
 				onLine?.('{"stage": "epoch", "epoch": 3, "epochs": 15, "map50": 0.5}');
-				onLine?.(`{"stage": "done", "model": "${job.dir}/model.onnx"}`);
+				// JSON.stringify, as the trainer's json.dumps does: a Windows path's backslashes must be escaped.
+				onLine?.(JSON.stringify({stage: 'done', model: `${job.dir}/model.onnx`}));
 				return {code: 0, out: '', err: ''};
 			},
 		});
