@@ -1,5 +1,6 @@
 import {narrate, type NarratedStep} from './narration.js';
 import {appMemoryText, type MemoryStore} from './memory.js';
+import {redactCode} from './codeMemory.js';
 
 /*
  * Learning without asking the model to remember to.
@@ -46,6 +47,20 @@ export function looksLikeCredential(text: string): boolean {
  * it appears, and is described as a param the caller must pass. The values themselves are never kept.
  */
 export function redactSecrets(steps: unknown[]): {steps: unknown[]; params: Record<string, string>} {
+	const secrets = findSecrets(steps);
+	if (secrets.length === 0) {
+		return {steps, params: {}};
+	}
+
+	const replace = Object.fromEntries(secrets.map((v, i) => [v, `secret${i + 1}`]));
+	return {
+		steps: parameterize(steps, replace),
+		params: Object.fromEntries(secrets.map((_, i) => [`secret${i + 1}`, 'a password or code typed here (never stored; ask the user or use what they gave you)'])),
+	};
+}
+
+/** The text a script typed, pasted or put on the clipboard that is a credential (see redactSecrets), in order. */
+export function findSecrets(steps: unknown[]): string[] {
 	const secrets: string[] = [];
 	let credentialField = false;
 	// Nested steps (if/repeat/try blocks) in document order
@@ -68,15 +83,7 @@ export function redactSecrets(steps: unknown[]): {steps: unknown[]; params: Reco
 		}
 	}
 
-	if (secrets.length === 0) {
-		return {steps, params: {}};
-	}
-
-	const replace = Object.fromEntries(secrets.map((v, i) => [v, `secret${i + 1}`]));
-	return {
-		steps: parameterize(steps, replace),
-		params: Object.fromEntries(secrets.map((_, i) => [`secret${i + 1}`, 'a password or code typed here (never stored; ask the user or use what they gave you)'])),
-	};
+	return secrets;
 }
 
 /** A plain description of what a script does, from its steps' captions: "Typing the address …; Waiting for “Open tickets” to appear". */
@@ -114,6 +121,8 @@ const appOfSteps = (steps: unknown[]) => steps.map((s) => (s as {app?: unknown})
 export class Learner {
 	/** The steps of the last script that succeeded (not a replay), for save_workflow from "last". */
 	lastScript: unknown[] | undefined;
+	/** The code of the last code run that succeeded, when it came after lastScript. */
+	lastCode: string | undefined;
 	/** The app most recently read (ui_tree, find), for scripts that don't name one. */
 	currentApp: string | undefined;
 	private readonly shownApps = new Set<string>();
@@ -136,12 +145,14 @@ export class Learner {
 		if (!result.ok || opts.workflow || steps.length < minStepsToKeep || !clean) {
 			if (result.ok && !opts.workflow && steps.length >= minStepsToKeep) {
 				this.lastScript = steps;
+				this.lastCode = undefined;
 			}
 
 			return {};
 		}
 
 		this.lastScript = steps;
+		this.lastCode = undefined;
 		if (!this.store) {
 			return {};
 		}
@@ -149,6 +160,40 @@ export class Learner {
 		try {
 			const safe = redactSecrets(steps);
 			return {kept_as: this.store.captureRecent(safe.steps, describeSteps(safe.steps), app, safe.params)};
+		} catch {
+			return {};
+		}
+	}
+
+	/**
+	 * After run_script with code: keep code that worked (it made 3+ actions, none skipped), like a
+	 * script; record OCR-only labels. Text typed that looks like a credential becomes {{secretN}}
+	 * in the code, and code whose credentials can't be taken out that way (it built or read them) isn't kept.
+	 */
+	afterCode(code: string, executed: unknown[], result: {ok: boolean; steps?: ScriptRecord[]}, opts: {workflow?: string | undefined; app?: string | undefined} = {}): {kept_as?: string} {
+		const app = opts.app ?? appOfSteps(executed) ?? this.currentApp;
+		for (const record of result.steps ?? []) {
+			const label = ocrLabel(record.result);
+			if (label && app) {
+				this.store?.addOcrLabel(app, label);
+			}
+		}
+
+		const clean = !(result.steps ?? []).some((r) => (r as {skipped?: unknown}).skipped);
+		if (!result.ok || opts.workflow || executed.length < minStepsToKeep || !clean) {
+			return {};
+		}
+
+		this.lastCode = code;
+		this.lastScript = undefined;
+		const safe = redactCode(code, findSecrets(executed));
+		if (!this.store || !safe) {
+			return {};
+		}
+
+		try {
+			// Described from the actions with their secrets taken out too
+			return {kept_as: this.store.captureRecent([], describeSteps(redactSecrets(executed).steps), app, safe.params, safe.code)};
 		} catch {
 			return {};
 		}

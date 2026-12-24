@@ -18,12 +18,14 @@ import {compileSequence, sequenceSchema} from './sequence.js';
 export type ScriptForm = 'steps' | 'code' | 'both';
 
 /**
- * How run_script takes a job: as a step list, as JavaScript (code), or either (the default).
- * COMPUTER_USE_MCP_SCRIPT_FORM picks one, for comparing them in the benchmarks.
+ * How run_script takes a job: as JavaScript (code, the default), as a step list, or either.
+ * COMPUTER_USE_MCP_SCRIPT_FORM picks one. Code is the default because the eval found it took half
+ * the calls of step lists, and offering both was worse than code alone (eval/memory/README.md).
+ * Saved workflows run in whichever form they were saved in.
  */
 export function scriptForm(env: Record<string, string | undefined> = process.env): ScriptForm {
 	const v = env.COMPUTER_USE_MCP_SCRIPT_FORM;
-	return v === 'steps' || v === 'code' ? v : 'both';
+	return v === 'steps' || v === 'both' ? v : 'code';
 }
 
 export const maxScriptSteps = 200;

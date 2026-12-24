@@ -30,11 +30,17 @@ answer macOS's Automation prompts).
 | --- | --- | --- | --- |
 | A1-ledger | Enter a 12-line bank statement into a ledger, categorise each line by rules, add a Total row, export CSV | Safari, Numbers | every row's date, description, category and amount, and the total (13 points) |
 | A2-vendors | Add 3 vendors in an admin web form (text fields, selects, radios, checkboxes), then edit an existing one | Safari | every field of each new vendor, each edited field, and that nothing else changed (43 points) |
+| A3-helpdesk | Go through 30 support tickets over 3 pages and close or escalate each by two rules, leaving the rest | Safari | every ticket's final status (30 points) |
 
 A2's admin is a small local server (`vendors.mjs`, port 47811) started by the task's setup and
 stopped after its check; it keeps the vendors in `~/cu-bench-work/vendors.json`, which the check
 reads. Unlike Numbers' table cells, every control on that form is labelled in the accessibility
 tree, so it's the task where the small action policy should take over most single steps.
+
+A3's helpdesk (`helpdesk.mjs`, port 47812) is the repetitive one: the same small decision 30 times,
+with near misses (a refund ticket only 7 days old, "Refurbished", a Pending Enterprise ticket, an
+Enterprise refund too young to close that must be escalated). Each row's buttons are labelled
+"Close T-1041" and so on. It's there to show whether an agent scripts repetitive work.
 
 Next: Windows versions (Edge and Excel), and a longer job that mixes apps.
 

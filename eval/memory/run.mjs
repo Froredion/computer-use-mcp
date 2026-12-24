@@ -30,8 +30,9 @@ const model = arg('model', 'claude-sonnet-5-5');
 const jobs = Number(arg('jobs', '6'));
 const only = arg('only')?.split(',');
 const kinds = arg('kinds')?.split(',');
-// COMPUTER_USE_MCP_SCRIPT_FORM for the server: which form(s) of run_script it offers
-const forms = arg('forms', 'both').split(',');
+// COMPUTER_USE_MCP_SCRIPT_FORM for the server: which form(s) of run_script it offers. The form
+// cases compare them; the older cases' scorers read step lists, so they run with steps by default
+const forms = arg('forms', kinds?.every((k) => k === 'form') ? 'code,steps' : 'steps').split(',');
 const outDir = arg('out', mkdtempSync(join(tmpdir(), 'cu-memory-eval-')));
 mkdirSync(outDir, {recursive: true});
 const resultsPath = join(outDir, 'results.jsonl');

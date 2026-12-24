@@ -36,6 +36,8 @@ export type Workflow = {
 	/** Placeholder name -> what to pass. Used in steps as "{{name}}" inside any string. */
 	params?: Record<string, string> | undefined;
 	steps: unknown[];
+	/** For a job written as JavaScript (run_script code): the code, with {{params}} inside its strings. steps is then empty. */
+	code?: string | undefined;
 	saved_at: string;
 	runs?: number | undefined;
 	last_run_at?: string | undefined;
@@ -271,7 +273,7 @@ export class MemoryStore {
 		}
 
 		const declared = w.params ?? {};
-		const undeclared = usedParams(w.steps).filter((k) => !(k in declared));
+		const undeclared = usedParams([w.steps, w.code ?? '']).filter((k) => !(k in declared));
 		if (undeclared.length > 0) {
 			throw new Error(`Steps use {{${undeclared.join('}}, {{')}}} but params doesn't describe ${undeclared.length > 1 ? 'them' : 'it'}`);
 		}
@@ -287,6 +289,7 @@ export class MemoryStore {
 			...(w.app ? {app: w.app} : {}),
 			...(w.params ? {params: w.params} : {}),
 			steps: w.steps,
+			...(w.code === undefined ? {} : {code: w.code}),
 			saved_at: new Date().toISOString(),
 			...(previous?.runs ? {runs: previous.runs, last_run_at: previous.last_run_at, last_ok: previous.last_ok} : {}),
 		};
@@ -341,8 +344,8 @@ export class MemoryStore {
 	 * Keep a script that worked, under "recent." + a hash of its steps, so the same job run again is
 	 * counted rather than kept twice. Returns its name. The least recently used beyond maxRecent go.
 	 */
-	captureRecent(steps: unknown[], description: string, app?: string, params: Record<string, string> = {}): string {
-		const name = `recent.${createHash('sha256').update(JSON.stringify(steps)).digest('hex').slice(0, 8)}`;
+	captureRecent(steps: unknown[], description: string, app?: string, params: Record<string, string> = {}, code?: string): string {
+		const name = `recent.${createHash('sha256').update(code ?? JSON.stringify(steps)).digest('hex').slice(0, 8)}`;
 		const now = new Date().toISOString();
 		const previous = readWorkflow(this.dir, name);
 		const record: Workflow = previous
@@ -350,7 +353,7 @@ export class MemoryStore {
 				...previous, runs: (previous.runs ?? 1) + 1, last_run_at: now, last_ok: true,
 			}
 			: {
-				name, description, ...(app ? {app} : {}), ...(Object.keys(params).length > 0 ? {params} : {}), steps, saved_at: now, runs: 1, last_run_at: now, last_ok: true,
+				name, description, ...(app ? {app} : {}), ...(Object.keys(params).length > 0 ? {params} : {}), steps, ...(code === undefined ? {} : {code}), saved_at: now, runs: 1, last_run_at: now, last_ok: true,
 			};
 		writeAtomic(join(sub(this.dir, 'recent', true), `${name}.json`), `${JSON.stringify(record, null, '\t')}\n`);
 		const all = readWorkflows(this.dir, 'recent').sort((a, b) => (b.last_run_at ?? '').localeCompare(a.last_run_at ?? ''));

@@ -270,6 +270,18 @@ export function findInTree(nodes: AxNode[], query: string, screen: Rect, role?: 
 		}
 	}
 
+	// One element can appear as two nodes with the same text and frame (Safari's web buttons do):
+	// keep the first, so a list of matches has one entry per thing on screen
+	const seen = new Set<string>();
+	for (const [i, m] of found) {
+		const key = `${m.text}\u0000${m.role ?? ''}\u0000${m.rect.x},${m.rect.y},${m.rect.w},${m.rect.h}`;
+		if (seen.has(key)) {
+			found.delete(i);
+		} else {
+			seen.add(key);
+		}
+	}
+
 	return rankMatches([...found.values()]);
 }
 

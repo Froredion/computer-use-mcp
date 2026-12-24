@@ -15,6 +15,7 @@ import {fillParams} from '../../dist/utils/memory.js';
 import {Learner} from '../../dist/utils/learning.js';
 import {runScript, scriptForm, validateScript} from '../../dist/utils/script.js';
 import {runCode} from '../../dist/utils/scriptCode.js';
+import {fillCode} from '../../dist/utils/codeMemory.js';
 import {itemsScreen} from './items.mjs';
 import {compileSequence, sequenceSchema} from '../../dist/utils/sequence.js';
 import {cases} from './cases.mjs';
@@ -210,23 +211,39 @@ async function fakeComputer(a) {
 				return fail(scriptForm() === 'steps' ? 'run_script takes script (a list of steps) here, not code' : 'run_script takes code (JavaScript) here, not script');
 			}
 
-			if (a.code !== undefined) {
-				let result;
+			const saved = a.workflow === undefined ? undefined : memory.getWorkflow(a.workflow);
+			let {code} = a;
+			if (saved?.code !== undefined) {
 				try {
-					result = await runCode(a.code, scriptDeps, {space});
+					code = fillCode(saved.code, a.params ?? {}, saved.params);
+				} catch (error) {
+					return fail(error.message);
+				}
+			}
+
+			if (code !== undefined) {
+				let result;
+				const executed = [];
+				try {
+					result = await runCode(code, scriptDeps, {space, executed});
 				} catch (error) {
 					invalid += 1;
 					return fail(error.message);
 				}
 
+				if (saved) {
+					memory.recordRun(saved.name, result.ok);
+				}
+
+				const kept = learner.afterCode(code, executed, result, {workflow: saved?.name});
 				const {fail_tree: failTree, ...summary} = result;
 				delete summary.trees;
-				const out = text(summary);
+				const out = text({...summary, ...(saved ? {workflow: saved.name} : {}), ...kept});
 				if (failTree) {
 					out.content.push({type: 'text', text: `ui_tree when it failed:\n${failTree}`});
 				}
 
-				return withApp(out, learner.currentApp);
+				return withApp(out, saved?.app ?? learner.currentApp);
 			}
 
 			let steps = a.script;

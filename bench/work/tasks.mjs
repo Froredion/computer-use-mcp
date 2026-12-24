@@ -8,6 +8,7 @@ import {
 	existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync,
 } from 'node:fs';
 import {join} from 'node:path';
+import {helpdeskTask} from './helpdesk.mjs';
 import {vendorsTask} from './vendors.mjs';
 
 export const sh = (cmd, args) => {
@@ -247,6 +248,9 @@ export function macTasks({workDir}) {
 			return checkLedger(parseCsv(readFileSync(file, 'utf8')));
 		},
 	}, vendorsTask({
+		workDir,
+		open: (url) => sh('open', ['-a', 'Safari', url, '--args', '-ApplePersistenceIgnoreState', 'YES']),
+	}), helpdeskTask({
 		workDir,
 		open: (url) => sh('open', ['-a', 'Safari', url, '--args', '-ApplePersistenceIgnoreState', 'YES']),
 	})];

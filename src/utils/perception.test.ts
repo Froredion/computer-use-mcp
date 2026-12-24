@@ -59,6 +59,17 @@ describe('findInTree', () => {
 		expect(matches.map((m) => [m.node, m.match])).toEqual([[2, 'exact'], [1, 'prefix']]);
 	});
 
+	it('lists one element shown as two nodes with the same text and frame once, but keeps same-text elements elsewhere', () => {
+		const nodes = tree([
+			[-1, 'AXWindow', {w: 1000, h: 800}],
+			[0, 'AXGroup'],
+			[1, 'AXButton', {title: 'Close T-1041', x: 500, y: 100}],
+			[0, 'AXButton', {title: 'Close T-1041', x: 500, y: 100}],
+			[0, 'AXButton', {title: 'Close T-1042', x: 500, y: 130}],
+		]);
+		expect(findInTree(nodes, 'Close', screen).map((m) => m.text)).toEqual(['Close T-1041', 'Close T-1042']);
+	});
+
 	it('finds buttons labelled "0" and "1" but not checkboxes whose state value is "1"', () => {
 		const nodes = tree([
 			[-1, 'AXWindow', {w: 1000, h: 800}],

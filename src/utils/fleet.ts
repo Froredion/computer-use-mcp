@@ -56,9 +56,11 @@ const workflowSchema = z.object({
 	description: z.string(),
 	app: z.string().optional(),
 	params: z.record(z.string(), z.string()).optional(),
-	steps: z.array(z.unknown()).min(1),
+	steps: z.array(z.unknown()).default([]),
+	// A job written as JavaScript (run_script code) has code and no steps
+	code: z.string().min(1).optional(),
 	saved_at: z.string().optional(),
-}).loose();
+}).loose().refine((w) => w.steps.length > 0 || w.code !== undefined, 'a workflow needs steps or code');
 
 export const bundleSchema = z.object({
 	version: z.string().optional(),
@@ -85,7 +87,7 @@ export function parseBundle(raw: unknown, source: string): Fleet {
 			return false;
 		}
 
-		return usedParams(w.steps).every((k) => k in (w.params ?? {}));
+		return usedParams([w.steps, w.code ?? '']).every((k) => k in (w.params ?? {}));
 	}).map((w) => ({...w, saved_at: w.saved_at ?? ''})) as Workflow[];
 	return {
 		source, version: parsed.data.version, workflows, notes: parsed.data.notes,
@@ -107,6 +109,7 @@ export function bundleFromDir(dir: string, version?: string): Bundle {
 			...(w.app ? {app: w.app} : {}),
 			...(w.params ? {params: w.params} : {}),
 			steps: w.steps,
+			...(w.code === undefined ? {} : {code: w.code}),
 			saved_at: w.saved_at,
 		})),
 		notes: readAllNotes(dir).map(({app, notes}) => ({app, notes})),

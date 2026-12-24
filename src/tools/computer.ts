@@ -30,7 +30,8 @@ import {
 import {
 	runScript, scriptActions, scriptForm, validateScript, type ResolvedStep, type ScriptDeps, type ScriptResult, type ScriptStep,
 } from '../utils/script.js';
-import {maxCodeCalls, runCode} from '../utils/scriptCode.js';
+import {maxCodeCalls, runCode, type CodeResult} from '../utils/scriptCode.js';
+import {fillCode} from '../utils/codeMemory.js';
 import {assertPerceptionSupported, helperCall} from '../utils/perceptionHelper.js';
 import {
 	aimLoop, findView, viewJumped, type Gain,
@@ -338,38 +339,32 @@ export function registerComputer(server: McpServer, memory = new MemoryStore(), 
 				throw new Error(scriptForm() === 'steps' ? 'run_script takes script (a list of steps) here, not code' : 'run_script takes code (JavaScript) here, not script');
 			}
 
-			if (a.action === 'run_script' && a.code !== undefined) {
-				if (a.script !== undefined || a.workflow !== undefined) {
-					throw new Error('Pass code, script or workflow, only one of them');
-				}
-
-				const executed: ScriptStep[] = [];
-				const traced = trace.startScript();
-				const watched = await snapshot();
-				const result = await runCode(a.code, scriptDeps(space, show, {goal, pace, traced}), {
-					space,
-					executed,
-					onValidated(v) {
-						if (v.usesPerception) {
-							assertPerceptionSupported();
-						}
-					},
-					onFailScreenshot: a.on_fail_screenshot,
-					paceMs: pace.paceMs,
-					holdMs: pace.holdMs,
-				});
-				traceScriptEnd(traced, executed, result, undefined);
-				return withChanges(withAppMemory(scriptResultToTool(result), learner.firstUse(learner.currentApp)), result.ok ? watched : undefined, space);
-			}
-
 			if (a.action === 'run_script') {
 				const saved = a.workflow === undefined ? undefined : memory.getWorkflow(a.workflow);
 				if (a.workflow !== undefined && !saved) {
 					throw new Error(`No saved workflow named "${a.workflow}". The memory tool's list action shows what is saved.`);
 				}
 
-				if (saved && a.script !== undefined) {
-					throw new Error('Pass either script or workflow, not both');
+				if ([a.script, a.code, a.workflow].filter((x) => x !== undefined).length > 1) {
+					throw new Error('Pass one of code, script or workflow');
+				}
+
+				// JavaScript: given, or a saved workflow written as code
+				const code = saved?.code === undefined ? a.code : fillCode(saved.code, a.params ?? {}, saved.params);
+				if (code !== undefined) {
+					const watched = await snapshot();
+					const {result, executed} = await runCodeJob(code, space, show, {
+						goal, pace, onFailScreenshot: a.on_fail_screenshot, workflow: saved?.name,
+					});
+					if (saved) {
+						memory.recordRun(saved.name, result.ok);
+					}
+
+					const kept = learner.afterCode(code, executed, result, {workflow: saved?.name});
+					return withChanges(withAppMemory(
+						scriptResultToTool({...result, ...(saved ? {workflow: saved.name} : {}), ...kept}),
+						learner.firstUse(saved?.app ?? learner.currentApp),
+					), result.ok ? watched : undefined, space);
 				}
 
 				const script = saved ? fillParams(saved.steps, a.params ?? {}, saved.params) : a.script;
@@ -481,6 +476,12 @@ export async function runWorkflow(
 	const show = new Presenter(overlaySettings({show: opts.show}));
 	const pace = paceSettings({pace_ms: opts.pace_ms});
 	await show.ready();
+	if (saved.code !== undefined) {
+		const {result} = await runCodeJob(fillCode(saved.code, params, saved.params), space, show, {goal: saved.description, pace, workflow: saved.name});
+		memory.recordRun(saved.name, result.ok);
+		return {...result, workflow: saved.name};
+	}
+
 	const validated = validateScript(fillParams(saved.steps, params, saved.params), space);
 	if (validated.usesPerception) {
 		assertPerceptionSupported();
@@ -491,6 +492,31 @@ export async function runWorkflow(
 	traceScriptEnd(traced, validated.steps, result, saved.name);
 	memory.recordRun(saved.name, result.ok);
 	return {...result, workflow: saved.name};
+}
+
+/** Run code (run_script code, or a workflow saved as code) with the real actions, tracing it. */
+async function runCodeJob(
+	code: string,
+	space: ScreenSpace,
+	show: Presenter,
+	{goal, pace, onFailScreenshot, workflow}: {goal: string | undefined; pace: PaceSettings; onFailScreenshot?: boolean | undefined; workflow?: string | undefined},
+): Promise<{result: CodeResult; executed: ScriptStep[]}> {
+	const executed: ScriptStep[] = [];
+	const traced = trace.startScript();
+	const result = await runCode(code, scriptDeps(space, show, {goal, pace, traced}), {
+		space,
+		executed,
+		onValidated(v) {
+			if (v.usesPerception) {
+				assertPerceptionSupported();
+			}
+		},
+		onFailScreenshot,
+		paceMs: pace.paceMs,
+		holdMs: pace.holdMs,
+	});
+	traceScriptEnd(traced, executed, result, workflow);
+	return {result, executed};
 }
 
 async function getSpace(): Promise<ScreenSpace> {
