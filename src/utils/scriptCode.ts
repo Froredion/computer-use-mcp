@@ -138,6 +138,14 @@ for (const [name, fields] of Object.entries(__fields)) {
 		if (args.length > 0 && __plain(args[args.length - 1])) {
 			Object.assign(step, args.pop());
 		}
+		// left_click(313, 184) means left_click([313, 184])
+		if (fields[0] === 'coordinate' && typeof args[0] === 'number' && typeof args[1] === 'number') {
+			args.splice(0, 2, [args[0], args[1]]);
+		}
+		// key("cmd", "n") means key("cmd+n")
+		if (name.startsWith('key') && args.length > 1 && args.every((x) => typeof x === 'string')) {
+			args.splice(0, args.length, args.join('+'));
+		}
 		if (args.length > fields.length) {
 			return Promise.reject(new TypeError(name + '() takes ' + (fields.length ? fields.join(', ') + ', then ' : '') + 'an options object'));
 		}

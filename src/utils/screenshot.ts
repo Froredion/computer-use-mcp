@@ -199,7 +199,15 @@ export async function grabScreen(): Promise<RawImage> {
  * dithering): text stays crisp, the size is about a lossless PNG's quarter, and it takes ~150 ms
  * for a 1388x868 image rather than the ~1 s the default quantiser effort took.
  */
-export async function encodeScreenshot(image: RawImage, width: number, height: number, cursor?: {x: number; y: number}): Promise<Buffer> {
+/** JPEG quality screenshots are sent at unless asked otherwise; 100 sends a lossless PNG. */
+export const defaultScreenshotQuality = 75;
+
+/**
+ * Resize a capture to the API image size and encode it: JPEG at `quality` (about 5 ms and 150 KB for
+ * a 1464x823 screen, against 90 ms and 425 KB for the PNG), or PNG at quality 100. The model reads it
+ * by its pixels either way, so this saves encoding and upload time, not image tokens.
+ */
+export async function encodeScreenshot(image: RawImage, width: number, height: number, cursor?: {x: number; y: number}, quality = 100): Promise<Buffer> {
 	const small = await sharp(image.data, {raw: {width: image.width, height: image.height, channels: 4}})
 		.resize(width, height, {fit: 'fill'})
 		.removeAlpha()
@@ -209,7 +217,12 @@ export async function encodeScreenshot(image: RawImage, width: number, height: n
 		drawCrosshair(small, width, height, cursor.x, cursor.y);
 	}
 
-	return sharp(small, {raw: {width, height, channels: 3}})
+	const out = sharp(small, {raw: {width, height, channels: 3}});
+	if (quality < 100) {
+		return out.jpeg({quality: Math.max(1, Math.round(quality))}).toBuffer();
+	}
+
+	return out
 		.png({
 			palette: true, quality: 80, effort: 1, dither: 0,
 		})

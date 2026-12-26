@@ -10,6 +10,7 @@
 //   npm run build
 //   COMPUTER_USE_MCP_DETECTOR=model.onnx node bench/sim/job.mjs --label detector --reps 3
 //   node bench/sim/job.mjs --label screenshots --reps 3
+//   node bench/sim/job.mjs --agent skydive --label skydive --reps 3   (Skydive; see bench/real/skydive.mjs)
 import {appendFileSync, mkdirSync, writeFileSync} from 'node:fs';
 import {spawn} from 'node:child_process';
 import {join, resolve} from 'node:path';
@@ -17,6 +18,7 @@ import {fileURLToPath} from 'node:url';
 import {resolveClaude} from '../real/jobs.mjs';
 import {quitStudio, startGame, studioRunning} from '../fps/studio.mjs';
 import {writePlace} from './place.mjs';
+import {runSkydive, skydiveProblem} from '../real/skydive.mjs';
 
 const root = resolve(fileURLToPath(new URL('../..', import.meta.url)));
 const arg = (name, fallback) => {
@@ -40,7 +42,15 @@ const train = process.argv.includes('--train');
 const trainPrompt = 'This game has no detector yet: first use train_detector to teach detect and walk_to the cardboard packages, the DROP-OFF counter and the people, wait for it to finish, then do the job with walk_to. ';
 const prompt = 'Roblox Studio is running a first-person play test (the mouse turns the camera; W/A/S/D walk). Cardboard packages are lying around the village. Pick up 3 of them (walk up to a package and press E when the "Pick up" prompt shows) and deliver them at the DROP-OFF counter (walk up to it and press E when "Drop off" shows). Wooden crates are not packages. Tell me "done" once all 3 are delivered. Only work in the play test: don\'t stop it, don\'t use Studio\'s menus or other windows.';
 
-const claude = resolveClaude();
+// --agent skydive: the same job through Skydive (the ChatGPT app's live computer use), scored by the same game log
+const agent = arg('agent', 'claude');
+const problem = agent === 'skydive' ? skydiveProblem() : undefined;
+if (problem) {
+	console.error(`Skydive can't run here: ${problem}`);
+	process.exit(2);
+}
+
+const claude = agent === 'skydive' ? {command: '', prefix: []} : resolveClaude();
 if (!claude) {
 	console.error('Needs the Claude Code CLI (`claude`), signed in.');
 	process.exit(2);
@@ -56,6 +66,24 @@ async function runOne(rep) {
 	const runDir = join(outDir, `${label}-${rep}-${Date.now()}`);
 	mkdirSync(join(runDir, 'work'), {recursive: true});
 	const game = await startGame(join(runDir, 'sim.rbxlx'), {write: (p) => writePlace(p, {mode: 'play', seed})});
+	if (agent === 'skydive') {
+		const lastDelivered = () => Number(game.poll().findLast((r) => r.kind === 'deliver')?.delivered ?? 0);
+		const run = await runSkydive({prompt, check: () => lastDelivered() >= 3}, {timeoutS, evidence: join(runDir, 'pass.png')});
+		const st = await game.settled();
+		const pickups = game.poll().filter((r) => r.kind === 'pickup').length;
+		quitStudio();
+		const delivered = Math.max(st?.delivered ?? 0, lastDelivered());
+		const record = {
+			label, rep, seed, agent, pass: delivered >= 3, delivered, pickups,
+			wall_s: Math.round(run.wallMs / 100) / 10, start_s: run.startMs === undefined ? undefined : Math.round(run.startMs / 100) / 10,
+			answer: run.answer.slice(0, 300), infra_error: run.infraError, timed_out: !run.pass && run.wallMs >= timeoutS * 1000, run_dir: runDir,
+		};
+		writeFileSync(join(runDir, 'events.jsonl'), run.events.map((e) => JSON.stringify(e)).join('\n'));
+		appendFileSync(resultsPath, `${JSON.stringify(record)}\n`);
+		console.error(`${record.infra_error ? `SKIP (${record.infra_error})` : record.pass ? 'PASS' : 'FAIL'} ${label} #${rep} (seed ${seed}): ${delivered}/3 delivered, ${pickups} picked up, ${record.wall_s} s (+${record.start_s} s start)`);
+		return record;
+	}
+
 	const env = {COMPUTER_USE_MCP_MEMORY_DIR: join(runDir, 'memory')};
 	for (const k of ['COMPUTER_USE_MCP_DETECTOR', 'COMPUTER_USE_MCP_TRAINER_PYTHON', 'COMPUTER_USE_MCP_TRAIN_DIR', 'COMPUTER_USE_MCP_WALK_TRACE']) {
 		if (process.env[k]) {

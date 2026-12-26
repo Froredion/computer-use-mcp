@@ -277,10 +277,40 @@ export async function settleScreen(space: ScreenSpace, opts?: {quietMs?: number;
 	}, opts);
 }
 
+/** How long the screen must be still, and the wait have lasted, before wait_for gives up on text early. */
+const giveUpStillMs = 1500;
+const giveUpAfterMs = 2000;
+
+/** Tracks how long the screen has looked the same, one grey thumbnail per check(). */
+function stillWatch(space: ScreenSpace, now: () => number = () => performance.now()) {
+	const rect = screenRect(space);
+	let last: Uint8Array | undefined;
+	let stillSince = now();
+	return {
+		async check(): Promise<number> {
+			try {
+				const t = await helperCall<Thumb>('thumb', {...rect, maxw: thumbWidth(rect.w)});
+				const cur = Buffer.from(t.gray, 'base64');
+				if (!last || last.length !== cur.length || changedPixels(last, cur) > changeMinPixels) {
+					stillSince = now();
+				}
+
+				last = cur;
+				return now() - stillSince;
+			} catch {
+				// Can't tell: treat the screen as changing, so the wait runs its full timeout
+				last = undefined;
+				stillSince = now();
+				return 0;
+			}
+		},
+	};
+}
+
 /** Poll locally until text appears (or is gone), or the region's pixels change. Throws on timeout. */
 export async function waitFor(
 	opts: Target & {
-		text?: string | undefined; any?: string[] | undefined; role?: string | undefined; gone?: boolean | undefined; change?: {region?: number[]} | undefined; timeout: number;
+		text?: string | undefined; any?: string[] | undefined; role?: string | undefined; gone?: boolean | undefined; change?: {region?: number[]} | undefined; timeout: number; patient?: boolean | undefined;
 	},
 	space: ScreenSpace,
 ) {
@@ -336,6 +366,12 @@ export async function waitFor(
 	let lastOcr = -Infinity;
 	// What still matched when waiting for text to go: often a longer text containing it ("Example Domains")
 	let stillShown: Match | undefined;
+	// Waiting for text to appear gives up early once the screen has stopped changing and OCR has
+	// looked at the still screen: a guessed label that isn't there ("More information" for "Learn
+	// more") otherwise costs the whole timeout. patient: true waits it out (a slow job with a still screen).
+	const still = !opts.gone && !opts.patient ? stillWatch(space) : undefined;
+	const stillEveryMs = 250;
+	let lastStill = -Infinity;
 	for (;;) {
 		const useOcr = Boolean(opts.gone) || performance.now() - lastOcr >= ocrEveryMs;
 		let first: Match | undefined;
@@ -379,6 +415,19 @@ export async function waitFor(
 		const left = deadline - performance.now();
 		if (left <= 0) {
 			break;
+		}
+
+		// The still check costs a thumbnail (~100 ms), so it runs every stillEveryMs, not every poll
+		let stillMs = 0;
+		if (still && performance.now() - lastStill >= stillEveryMs) {
+			lastStill = performance.now();
+			// eslint-disable-next-line no-await-in-loop
+			stillMs = await still.check();
+		}
+
+		const stillFrom = performance.now() - stillMs;
+		if (stillMs >= giveUpStillMs && performance.now() - t0 >= giveUpAfterMs && lastOcr >= stillFrom) {
+			throw new Error(`wait_for gave up after ${(ms(t0) / 1000).toFixed(1)} s: ${texts.map((t) => `"${t}"`).join(' or ')} isn't on screen, and the screen hasn't changed for ${(stillMs / 1000).toFixed(1)} s, so it probably won't appear: check what the window shows instead (patient: true waits the full timeout) (${polls} checks)`);
 		}
 
 		// eslint-disable-next-line no-await-in-loop

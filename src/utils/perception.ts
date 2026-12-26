@@ -90,8 +90,32 @@ export function matchKind(candidate: string, query: string): MatchKind | undefin
 		return 'prefix';
 	}
 
-	return c.includes(q) ? 'contains' : undefined;
+	if (c.includes(q)) {
+		return 'contains';
+	}
+
+	// A number matches however its digits are grouped: "178377" finds "178,377", "178 377" and back
+	if (numberQuery.test(q) && /\d/.test(q)) {
+		const strip = (x: string) => x.replace(digitGrouping, '');
+		const cn = strip(c);
+		const qn = strip(q);
+		if (cn === qn) {
+			return 'exact';
+		}
+
+		if (cn.startsWith(qn)) {
+			return 'prefix';
+		}
+
+		return cn.includes(qn) ? 'contains' : undefined;
+	}
+
+	return undefined;
 }
+
+/** A query that's only a number (digits with grouping, decimal point or sign), and the separators that group digits. */
+const numberQuery = /^[-+]?[\d\s,.'\u00A0\u202F]+$/;
+const digitGrouping = /(?<=\d)[,\s'\u00A0\u202F](?=\d)/g;
 
 /** "AXButton" -> "button", "AXStaticText" -> "statictext". */
 export function shortRole(role: string): string {

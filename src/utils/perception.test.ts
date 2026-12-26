@@ -28,6 +28,11 @@ describe('matchKind', () => {
 		expect(matchKind('Café', 'cafe')).toBe('exact');
 		expect(matchKind('Open', 'save')).toBeUndefined();
 		expect(matchKind('Open', '')).toBeUndefined();
+		expect(matchKind('178,377', '178377')).toBe('exact');
+		expect(matchKind('178377', '178 377')).toBe('exact');
+		expect(matchKind('4,821 × 37 = 178\u202F377', '178377')).toBe('contains');
+		expect(matchKind('178,378', '178377')).toBeUndefined();
+		expect(matchKind('Build 178,377', 'build 178377')).toBeUndefined();
 	});
 
 	it('normalizes whitespace, smart quotes and trailing colons', () => {

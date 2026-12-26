@@ -8,20 +8,23 @@
 // following a link (Safari / Edge) and reading the OS version from the system settings.
 //
 //   npm run build && npm run bench:setup     (builds this server, and the baseline into .bench-baseline/)
-//   npm run bench:real -- [--reps 2] [--only T1,T3] [--conditions upstream,ours-cold,ours-warm] [--model claude-sonnet-5-5] [--upstream path/to/main.js]
+//   npm run bench:real -- [--reps 2] [--only T1,T3] [--conditions upstream,ours-cold,ours-warm] [--model claude-sonnet-5-5] [--upstream path/to/main.js] [--ours path/to/main.js] [--no-thinking]
+//   npm run bench:real -- --agent codex --model gpt-6.1-terra --conditions ours-cold [--fast]   (an OpenAI model, through `codex exec`; --fast for Codex's Fast mode)
+//   npm run bench:real -- --agent skydive --conditions skydive   (macOS: Skydive, the ChatGPT app's live computer use; see skydive.mjs)
 //   npm run bench:real -- --edge-profile     (Windows: open the bench's Edge profile once, to dismiss its first-run screens)
 //
 // It drives this computer's real screen: run it only when nothing private is on screen.
 import {spawn} from 'node:child_process';
 import {
-	appendFileSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync,
+	appendFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync,
 } from 'node:fs';
 import {homedir, tmpdir} from 'node:os';
 import {dirname, join, resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {
-	edgeProfileDir, macJobs, openEdgeProfile, resolveClaude, sh, windowsJobs,
+	edgeProfileDir, macJobs, openEdgeProfile, resolveClaude, resolveCodex, sh, windowsJobs,
 } from './jobs.mjs';
+import {runSkydive, skydiveProblem} from './skydive.mjs';
 
 if (process.platform !== 'darwin' && process.platform !== 'win32') {
 	console.error('The real-screen benchmark drives macOS or Windows apps (Calculator, a text editor, a browser, the system settings); run it on a Mac or a Windows PC.');
@@ -46,12 +49,22 @@ const arg = (name, fallback) => {
 };
 
 const reps = Number(arg('reps', '2'));
-const model = arg('model', 'claude-sonnet-5-5');
+// Which CLI drives the model: Claude Code (`claude -p`) or the Codex CLI (`codex exec`, signed in with a ChatGPT plan),
+// or no CLI: Skydive in the ChatGPT app, given the prompt like a person would (skydive.mjs)
+const agent = arg('agent', 'claude');
+if (!['claude', 'codex', 'skydive'].includes(agent)) {
+	console.error(`--agent is claude, codex or skydive, not ${agent}`);
+	process.exit(2);
+}
+
+const model = arg('model', {codex: 'gpt-6.1-terra', skydive: 'skydive'}[agent] ?? 'claude-sonnet-5-5');
+// Codex's Fast mode (sent as the priority service tier, about 1.5x on a ChatGPT plan); --ignore-user-config drops the user's own setting
+const fast = process.argv.includes('--fast');
 const only = arg('only')?.split(',');
 const conditions = arg('conditions', 'upstream,ours-cold,ours-warm').split(',');
 const servers = {
 	upstream: resolve(arg('upstream', join(here, '../../.bench-baseline/dist/main.js'))),
-	ours: resolve(join(here, '../../dist/main.js')),
+	ours: resolve(arg('ours', join(here, '../../dist/main.js'))),
 };
 const outDir = arg('out', mkdtempSync(join(tmpdir(), 'cu-real-bench-')));
 mkdirSync(outDir, {recursive: true});
@@ -64,7 +77,8 @@ const sleep = async (ms) => new Promise((r) => {
 
 const platform = process.platform === 'win32' ? windowsJobs({benchDir}) : macJobs({benchDir});
 const {tasks} = platform;
-const claude = resolveClaude();
+const claude = agent === 'claude' ? resolveClaude() : undefined;
+const codex = agent === 'codex' ? resolveCodex() : undefined;
 // Windows apps (Edge with a fresh profile, Settings) take longer to show their first window
 const openDelay = process.platform === 'win32' ? 4000 : 2500;
 
@@ -87,21 +101,15 @@ function stop(child) {
 	}
 }
 
-async function runOne(task, condition, rep, memoryDir) {
-	await setup(task);
-	const runDir = mkdtempSync(join(tmpdir(), `cu-real-${task.id}-${condition}-`));
-	const work = join(runDir, 'work');
-	mkdirSync(work);
-	const server = condition === 'upstream' ? servers.upstream : servers.ours;
-	const env = condition === 'upstream' ? {} : {COMPUTER_USE_MCP_MEMORY_DIR: memoryDir};
+// --no-thinking: Claude without extended thinking (MAX_THINKING_TOKENS=0 doesn't turn it off; this setting does)
+const noThinking = process.argv.includes('--no-thinking');
+
+function claudeArgs(prompt, server, env, runDir) {
 	const mcpConfig = join(runDir, 'mcp.json');
 	writeFileSync(mcpConfig, JSON.stringify({mcpServers: {cu: {command: process.execPath, args: [server], env}}}));
-
-	const t0 = Date.now();
-	const child = spawn(claude.command, [
-		...claude.prefix,
+	return [
 		'-p',
-		task.prompt,
+		prompt,
 		'--model',
 		model,
 		'--mcp-config',
@@ -120,10 +128,156 @@ async function runOne(task, condition, rep, memoryDir) {
 		'--verbose',
 		'--max-budget-usd',
 		'2',
-	], {cwd: work, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true});
+		...(noThinking ? ['--settings', JSON.stringify({alwaysThinkingEnabled: false})] : []),
+	];
+}
+
+/**
+ * The Codex equivalent of the Claude run: the user's config.toml ignored (so none of their MCP servers,
+ * hooks or plugins load), only the server under test connected, and Codex's own ways to act on the
+ * computer switched off (shell, its built-in computer and browser use, apps, plugins), so the model
+ * has nothing but the server's tools, as with `claude --tools ""`.
+ */
+function codexArgs(prompt, server, env) {
+	const toml = (v) => JSON.stringify(v);
+	const envEntries = Object.entries(env).map(([k, v]) => `${toml(k)} = ${toml(v)}`).join(', ');
+	const off = ['shell_tool', 'unified_exec', 'computer_use', 'browser_use', 'browser_use_external', 'in_app_browser', 'apps', 'plugins', 'image_generation', 'multi_agent', 'tool_suggest', 'skill_search', 'goals', 'hooks', 'sleep_tool'];
+	return [
+		'exec',
+		'--json',
+		'--ignore-user-config',
+		'--skip-git-repo-check',
+		'--ephemeral',
+		'-m',
+		model,
+		...(fast ? ['-c', 'service_tier="fast"'] : []),
+		'-c',
+		'approval_policy="never"',
+		'-c',
+		'sandbox_mode="read-only"',
+		'-c',
+		'web_search="disabled"',
+		...off.flatMap((f) => ['--disable', f]),
+		'-c',
+		`mcp_servers.cu.command=${toml(process.execPath)}`,
+		'-c',
+		`mcp_servers.cu.args=[${toml(server)}]`,
+		'-c',
+		`mcp_servers.cu.env={${envEntries}}`,
+		'-c',
+		'mcp_servers.cu.tool_timeout_sec=120',
+		// Codex asks before each MCP call unless told not to, and with approval_policy "never" a question means a refusal
+		'-c',
+		'mcp_servers.cu.default_tools_approval_mode="approve"',
+		prompt,
+	];
+}
+
+function readClaude(events) {
+	const final = events.findLast((e) => e.type === 'result');
+	return {
+		answer: typeof final?.result === 'string' ? final.result : '',
+		toolUses: events.filter((e) => e.type === 'assistant').flatMap((e) => e.message?.content ?? []).filter((c) => c.type === 'tool_use'),
+		turns: final?.num_turns,
+		cost: final?.total_cost_usd,
+		tokens: final?.usage && (final.usage.input_tokens ?? 0) + (final.usage.cache_read_input_tokens ?? 0) + (final.usage.cache_creation_input_tokens ?? 0) + (final.usage.output_tokens ?? 0),
+	};
+}
+
+/** Codex's `--json` stream: items (messages, MCP tool calls) and one turn.completed with token usage. A ChatGPT plan has no per-run price. */
+function readCodex(events) {
+	const items = events.filter((e) => e.type === 'item.completed').map((e) => e.item ?? {});
+	const parse = (a) => {
+		if (typeof a !== 'string') {
+			return a ?? {};
+		}
+
+		try {
+			return JSON.parse(a);
+		} catch {
+			return {};
+		}
+	};
+
+	const usage = events.filter((e) => e.type === 'turn.completed').map((e) => e.usage ?? {});
+	return {
+		answer: items.filter((i) => i.type === 'agent_message').map((i) => i.text ?? '').at(-1) ?? '',
+		toolUses: items.filter((i) => i.type === 'mcp_tool_call').map((i) => ({name: i.tool, input: parse(i.arguments), failed: i.status === 'failed'})),
+		turns: usage.length,
+		cost: undefined,
+		tokens: usage.reduce((s, u) => s + (u.input_tokens ?? 0) + (u.output_tokens ?? 0), 0) || undefined,
+	};
+}
+
+/** A Skydive run: no tool calls to count, only the time from Return to the checker passing (see skydive.mjs). */
+async function runOneSkydive(task, condition, rep, runDir) {
+	const {pass, wallMs, startMs, answer, events, infraError} = await runSkydive(task, {evidence: join(runDir, 'pass.png')});
+	const record = {
+		task: task.id,
+		os: platform.os,
+		condition,
+		rep,
+		pass,
+		wall_s: Math.round(wallMs / 100) / 10,
+		...(startMs === undefined ? {} : {start_s: Math.round(startMs / 100) / 10}),
+		tool_calls: 0,
+		screenshots: 0,
+		agent,
+		model,
+		infra_error: infraError,
+		answer: answer.slice(0, 300),
+		run_dir: runDir,
+	};
+	writeFileSync(join(runDir, 'events.jsonl'), events.map((e) => JSON.stringify(e)).join('\n'));
+	appendFileSync(resultsPath, `${JSON.stringify(record)}\n`);
+	console.error(`${infraError ? `SKIP (${infraError})` : pass ? 'PASS' : 'FAIL'} ${task.id} ${condition} #${rep}: ${record.wall_s} s`);
+	task.quit();
+	return record;
+}
+
+async function runOne(task, condition, rep, memoryDir) {
+	await setup(task);
+	const runDir = mkdtempSync(join(tmpdir(), `cu-real-${task.id}-${condition}-`));
+	if (agent === 'skydive') {
+		return runOneSkydive(task, condition, rep, runDir);
+	}
+
+	const work = join(runDir, 'work');
+	mkdirSync(work);
+	const server = condition === 'upstream' ? servers.upstream : servers.ours;
+	const env = condition === 'upstream' ? {} : {COMPUTER_USE_MCP_MEMORY_DIR: memoryDir};
+	const t0 = Date.now();
+	const child = agent === 'codex'
+		// Codex only logs "model at capacity" (and then waits minutes to retry) at info level
+		? spawn(codex.command, [...codex.prefix, ...codexArgs(task.prompt, server, env)], {
+			cwd: work, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true, env: {...process.env, RUST_LOG: 'info'},
+		})
+		: spawn(claude.command, [...claude.prefix, ...claudeArgs(task.prompt, server, env, runDir)], {cwd: work, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true});
 	let out = '';
+	// When each line of the event stream arrived (ms from the start), to split a run into model and tool time
+	const arrivals = [];
+	let pending = '';
+	let err = '';
+	let infraError;
 	child.stdout.on('data', (d) => {
 		out += d;
+		pending += d;
+		const lines = pending.split('\n');
+		pending = lines.pop();
+		for (let i = 0; i < lines.length; i++) {
+			if (lines[i]) {
+				arrivals.push(Date.now() - t0);
+			}
+		}
+	});
+	child.stderr.on('data', (d) => {
+		// Keep errors and retries only: Codex's info log also names the signed-in account
+		err += String(d).split('\n').filter((l) => /ERROR|WARN|capacity|retry/i.test(l) && !/user\.email|account_id/.test(l)).map((l) => `${l.slice(0, 400)}\n`).join('');
+		// Codex retries a model at capacity after minutes; a run that hit it measures the service, not the job
+		if (!infraError && /at capacity|retrying sampling request/i.test(err)) {
+			infraError = 'model at capacity';
+			stop(child);
+		}
 	});
 	const timer = setTimeout(() => stop(child), 420_000);
 	await new Promise((r) => {
@@ -139,14 +293,18 @@ async function runOne(task, condition, rep, memoryDir) {
 			return [];
 		}
 	});
-	const final = events.findLast((e) => e.type === 'result');
-	const toolUses = events.filter((e) => e.type === 'assistant').flatMap((e) => e.message?.content ?? []).filter((c) => c.type === 'tool_use');
-	const answer = typeof final?.result === 'string' ? final.result : '';
+	const {answer, toolUses, turns, cost, tokens} = agent === 'codex' ? readCodex(events) : readClaude(events);
 	let pass = false;
 	try {
-		pass = Boolean(task.check(answer));
+		// A right answer with no working tool call means the model skipped the app (4821 × 37 it can do itself)
+		pass = toolUses.some((u) => !u.failed) && Boolean(task.check(answer));
 	} catch {
 		pass = false;
+	}
+
+	// A failed run keeps what it left in the bench folder, to see why the check didn't pass
+	if (!pass && existsSync(benchDir)) {
+		cpSync(benchDir, join(runDir, 'bench-dir'), {recursive: true});
 	}
 
 	const record = {
@@ -159,14 +317,21 @@ async function runOne(task, condition, rep, memoryDir) {
 		tool_calls: toolUses.length,
 		screenshots: toolUses.filter((u) => u.input?.action === 'get_screenshot').length,
 		actions: toolUses.map((u) => u.input?.action ?? u.name).join(','),
-		turns: final?.num_turns,
-		cost_usd: final?.total_cost_usd,
+		turns,
+		cost_usd: cost,
+		tokens,
+		agent,
+		model,
+		fast,
+		infra_error: infraError,
 		answer: answer.slice(0, 200),
 		run_dir: runDir,
 	};
 	writeFileSync(join(runDir, 'events.jsonl'), out);
+	writeFileSync(join(runDir, 'arrivals.json'), JSON.stringify(arrivals));
+	writeFileSync(join(runDir, 'stderr.log'), err);
 	appendFileSync(resultsPath, `${JSON.stringify(record)}\n`);
-	console.error(`${pass ? 'PASS' : 'FAIL'} ${task.id} ${condition} #${rep}: ${record.wall_s} s, ${record.tool_calls} calls (${record.screenshots} screenshots), $${(record.cost_usd ?? 0).toFixed(3)}`);
+	console.error(`${infraError ? `SKIP (${infraError})` : pass ? 'PASS' : 'FAIL'} ${task.id} ${condition} #${rep}: ${record.wall_s} s, ${record.tool_calls} calls (${record.screenshots} screenshots), $${(record.cost_usd ?? 0).toFixed(3)}`);
 	task.quit();
 	return record;
 }
@@ -178,8 +343,18 @@ for (const [name, path] of Object.entries(servers)) {
 	}
 }
 
-if (!claude) {
+if (agent === 'claude' && !claude) {
 	console.error('Needs the Claude Code CLI (`claude`), signed in: each run is a headless `claude -p` session.');
+	process.exit(2);
+}
+
+if (agent === 'skydive' && skydiveProblem()) {
+	console.error(skydiveProblem());
+	process.exit(2);
+}
+
+if (agent === 'codex' && !codex) {
+	console.error('Needs the Codex CLI (`codex`), signed in (`codex login`): each run is a headless `codex exec` session.');
 	process.exit(2);
 }
 
@@ -202,16 +377,33 @@ for (const task of selectedTasks) {
 		// A fresh memory for the cold run; the warm run reuses what the cold run left
 		const memoryDir = mkdtempSync(join(tmpdir(), 'cu-real-memory-'));
 		for (const condition of conditions) {
-			// eslint-disable-next-line no-await-in-loop
-			records.push(await runOne(task, condition, rep, memoryDir));
+			// A run the model service turned away (at capacity) is tried again after a pause, a few times
+			let record;
+			for (let attempt = 1; attempt <= 4; attempt++) {
+				// eslint-disable-next-line no-await-in-loop
+				record = await runOne(task, condition, rep, memoryDir);
+				if (!record.infra_error || attempt === 4) {
+					break;
+				}
+
+				console.error(`  model at capacity; trying again in 90 s (attempt ${attempt + 1} of 4)`);
+				// eslint-disable-next-line no-await-in-loop
+				await sleep(90_000);
+			}
+
+			records.push(record);
 		}
 	}
 }
 
 rmSync(benchDir, {recursive: true, force: true});
-const summary = (rs) => {
-	const avg = (f) => rs.reduce((s, r) => s + (f(r) ?? 0), 0) / rs.length;
-	return `${`${rs.filter((r) => r.pass).length}/${rs.length}`.padStart(5)}  ${avg((r) => r.wall_s).toFixed(1).padStart(6)} s  ${avg((r) => r.tool_calls).toFixed(1).padStart(5)} calls  ${avg((r) => r.screenshots).toFixed(1).padStart(4)} shots  $${avg((r) => r.cost_usd).toFixed(3)}`;
+const summary = (all) => {
+	// Runs the model service refused (at capacity) measure nothing about the job: leave them out, but say how many
+	const rs = all.filter((r) => !r.infra_error);
+	const skipped = all.length - rs.length;
+	const avg = (f) => rs.reduce((s, r) => s + (f(r) ?? 0), 0) / (rs.length || 1);
+	const price = agent === 'codex' ? `${Math.round(avg((r) => r.tokens) / 1000)}k tokens` : `$${avg((r) => r.cost_usd).toFixed(3)}`;
+	return `${`${rs.filter((r) => r.pass).length}/${rs.length}`.padStart(5)}  ${avg((r) => r.wall_s).toFixed(1).padStart(6)} s  ${avg((r) => r.tool_calls).toFixed(1).padStart(5)} calls  ${avg((r) => r.screenshots).toFixed(1).padStart(4)} shots  ${price}${skipped ? `  (${skipped} skipped: model at capacity)` : ''}`;
 };
 
 for (const task of [...new Set(records.map((r) => r.task))]) {

@@ -101,6 +101,18 @@ describe('runCode', () => {
 		expect(r.steps.map((s) => s.action)).toEqual(['key', 'type', 'find', 'left_click', 'pixel']);
 	});
 
+	it('takes the argument shapes models guess', async () => {
+		const w = world(['Inbox']);
+		const r = await runCode(`
+			await key("cmd", "n");
+			await left_click(10, 20);
+			await wait(500);
+		`, w.deps, {space});
+		expect(r.ok).toBe(true);
+		expect(w.calls).toEqual(['key cmd+n', 'left_click 10,20', 'wait']);
+		expect(r.steps[2]?.ms).toBeLessThan(2000);
+	});
+
 	it('branches and loops in plain JavaScript', async () => {
 		const w = world(['Next']);
 		const r = await runCode(`

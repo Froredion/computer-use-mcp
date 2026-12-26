@@ -3,8 +3,10 @@
 // runs, so it won't start while one of yours is open), and how to check the result by script (check).
 // run.mjs picks the set for the platform it runs on; the four jobs match one for one across systems.
 import {execFileSync} from 'node:child_process';
-import {existsSync, readdirSync, readFileSync} from 'node:fs';
-import {tmpdir} from 'node:os';
+import {
+	existsSync, readdirSync, readFileSync, rmSync,
+} from 'node:fs';
+import {homedir, tmpdir} from 'node:os';
 import {dirname, join} from 'node:path';
 
 export const guard = ' Only work in that app; leave every other window alone.';
@@ -25,6 +27,25 @@ const noteFile = (benchDir) => readdirSync(benchDir).find((f) => f.startsWith('n
 
 // ---------------------------------------------------------------- macOS
 
+/**
+ * Killing TextEdit keeps a run's unsaved document (in its autosave folder, or as "Untitled N.rtf" or named from
+ * its first line in its iCloud folder) and reopens it on the next launch, so later runs start among a pile of old windows. Removes those, and only those holding the
+ * bench's note: nothing anyone else wrote.
+ */
+function discardTextEditDrafts() {
+	const dirs = [
+		join(homedir(), 'Library/Mobile Documents/com~apple~TextEdit/Documents'),
+		join(homedir(), 'Library/Containers/com.apple.TextEdit/Data/Library/Autosave Information'),
+	];
+	for (const dir of dirs.filter((d) => existsSync(d))) {
+		for (const file of readdirSync(dir).filter((f) => f.endsWith('.rtf'))) {
+			if (sh('textutil', ['-convert', 'txt', '-stdout', join(dir, file)]).includes(noteCheck)) {
+				rmSync(join(dir, file), {force: true});
+			}
+		}
+	}
+}
+
 export function macJobs({benchDir}) {
 	const macosVersion = sh('sw_vers', ['-productVersion']);
 	const app = (name) => ({
@@ -39,12 +60,24 @@ export function macJobs({benchDir}) {
 			{
 				id: 'T1-calculator',
 				...app('Calculator'),
+				// Calculator keeps its display between launches: clear it (Escape twice is All Clear), or a
+				// run can start with the last run's answer already showing
+				open() {
+					sh('open', ['-a', 'Calculator']);
+					sh('osascript', ['-e', 'delay 1', '-e', 'tell application "Calculator" to activate', '-e', 'tell application "System Events" to tell process "Calculator" to repeat 2 times', '-e', 'key code 53', '-e', 'end repeat']);
+				},
 				prompt: `Use the Calculator app, which is open, to work out 4821 × 37, and tell me the result.${guard}`,
 				check: (answer) => calcPattern.test(answer),
 			},
 			{
 				id: 'T2-textedit-save',
 				...app('TextEdit'),
+				// Without its restored windows: each run starts from the same clean TextEdit
+				open: () => sh('open', ['-a', 'TextEdit', '--args', '-ApplePersistenceIgnoreState', 'YES']),
+				quit() {
+					sh('pkill', ['-x', 'TextEdit']);
+					discardTextEditDrafts();
+				},
 				prompt: `In TextEdit, which is open, make a new document containing exactly this text: ${noteText} Then save it in the folder ~/cu-bench with the name note1.${guard}`,
 				check() {
 					const file = noteFile(benchDir);
@@ -205,4 +238,20 @@ export function resolveClaude() {
 	}
 
 	return undefined;
+}
+
+/** The Codex CLI: `codex` on macOS, the npm shim's codex.cmd (run through cmd) or a native codex.exe on Windows. */
+export function resolveCodex() {
+	if (process.platform !== 'win32') {
+		return sh('codex', ['--version']) ? {command: 'codex', prefix: []} : undefined;
+	}
+
+	const found = sh('where.exe', ['codex']).split(/\r?\n/).filter(Boolean);
+	const exe = found.find((p) => p.toLowerCase().endsWith('.exe'));
+	if (exe) {
+		return {command: exe, prefix: []};
+	}
+
+	const shim = found.find((p) => /\.cmd$/i.test(p));
+	return shim ? {command: 'cmd.exe', prefix: ['/d', '/s', '/c', shim]} : undefined;
 }

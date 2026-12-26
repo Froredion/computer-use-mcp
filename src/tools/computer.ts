@@ -12,7 +12,7 @@ import {execFileSync} from 'node:child_process';
 import sharp from 'sharp';
 import {toKeys} from '../utils/xdotoolStringToKeys.js';
 import {jsonResult} from '../utils/response.js';
-import {encodeScreenshot, grabScreen} from '../utils/screenshot.js';
+import {defaultScreenshotQuality, encodeScreenshot, grabScreen} from '../utils/screenshot.js';
 import {
 	getApiImageSize, getSizeToApiScale, toLogicalPoint, type ScreenSpace,
 } from '../utils/scaling.js';
@@ -43,6 +43,7 @@ import {
 import {Learner} from '../utils/learning.js';
 import {TraceRecorder, type Observation} from '../utils/trace.js';
 import {runSubgoals, type Subgoal} from '../utils/subgoal.js';
+import {lenient} from '../utils/lenient.js';
 import {changesOn, describeChanges, type Snapshot} from '../utils/axDiff.js';
 import {toScreenshotBox} from '../utils/perception.js';
 import {overlay, overlaySettings} from '../utils/overlay.js';
@@ -171,9 +172,9 @@ const actionDescription = `The action:
 * ui_tree: text outline of the frontmost window (or app/window): role, label, value, state, centre and size. A few KB, no image
 * find: locate text (role, app, window optional) in the Accessibility tree, then by OCR; matches best first with source "ax"/"ocr", centre, box
 * click_text: find, then click the best match (button, index, offset [dx, dy] to click beside it). A covered button/link/checkbox is pressed through Accessibility instead. Errors listing candidates on a tie unless index is given
-* wait_for: poll locally until text appears (gone: true: disappears), or change: {region?} sees pixels change, up to timeout s
+* wait_for: poll locally until text appears (gone: true: disappears), or change: {region?} sees pixels change, up to timeout s. Waiting for text gives up early once the screen has been still for 1.5 s without it (patient: true waits the full timeout)
 * pixel: colour at coordinate as "#rrggbb"
-* focus_app: bring app (window optional) to the front with keyboard focus, waiting up to timeout s (default 5) for one still starting; do it before typing into an app that may not be in front
+* focus_app: bring app (window optional) to the front with keyboard focus, waiting up to timeout s (default 5) for one still starting; do it before typing into an app that may not be in front. As a single call it also returns the window's ui_tree outline, so no separate look is needed
 * open (text: a URL, file or folder path, or an app's name; app: open it with that app): faster than clicking through the Dock, Start menu or Spotlight. Follow with wait_for
 * paste (text): put text in through the clipboard with one ⌘V/Ctrl+V, far faster than type for long text; the clipboard is restored after
 * clipboard_get, clipboard_set (text)
@@ -281,7 +282,7 @@ export function registerComputer(server: McpServer, memory = new MemoryStore(), 
 				text: z.string().optional().describe('Text to type, keys to press, or for find/click_text/wait_for the text to look for (case-insensitive; exact beats prefix beats contains)'),
 				start_coordinate: coordinateSchema.optional().describe('Where a *_click_drag starts (default: the cursor)'),
 				offset: z.array(z.number()).length(2).optional().describe('(dx, dy): for mouse_move_relative; for click_text, click this far from the match\'s centre'),
-				duration: z.number().positive().max(300).optional().describe('Seconds: hold_key and wait (max 10), walk_to toward a spot, train_detector (looking around)'),
+				duration: z.number().positive().max(120_000).optional().describe('Seconds: hold_key and wait (max 10; a wait over 60 is read as milliseconds), walk_to toward a spot, train_detector (looking around)'),
 				// Loose here to keep the tool definition short; the handler checks the full schemas
 				sequence: z.object({tracks: z.array(z.array(z.looseObject({action: z.enum(stepActions)})))}).optional().describe(sequenceDescription),
 				...(scriptForm() === 'steps' ? {} : {code: z.string().optional().describe(codeDescription)}),
@@ -301,6 +302,8 @@ export function registerComputer(server: McpServer, memory = new MemoryStore(), 
 				button: z.enum(['left', 'right', 'middle', 'double']).optional().describe('For click_text (default left)'),
 				gone: z.boolean().optional().describe('For wait_for and assert: the text must be absent'),
 				any: z.array(z.string().min(1)).min(2).max(10).optional().describe('For wait_for: wait for whichever of these texts appears first; the result names it'),
+				quality: z.number().int().min(1).max(100).optional().describe(`For get_screenshot: JPEG quality, default ${defaultScreenshotQuality}; 100 sends a lossless PNG, for reading small or faint text`),
+				patient: z.boolean().optional().describe('For wait_for: wait the full timeout even after the screen stops changing (by default it gives up once the screen has been still for 1.5 s without the text)'),
 				change: z.object({
 					region: z.array(z.number()).length(4).optional().describe('[x, y, width, height]; default the whole screen'),
 				}).strict().optional().describe('For wait_for: wait until pixels change'),
@@ -325,6 +328,18 @@ export function registerComputer(server: McpServer, memory = new MemoryStore(), 
 			const alias = (args as {action: string}).action;
 			if (alias === 'screenshot' || alias === 'zoom') {
 				(args as {action: string}).action = 'get_screenshot';
+			}
+
+			// Argument shapes models guess (key("cmd","n"), {press}, wait in ms, app_script's code): see lenient.ts
+			if (alias !== 'run_script') {
+				const fixed = lenient(args) as Record<string, unknown>;
+				for (const k of Object.keys(args)) {
+					if (!(k in fixed)) {
+						Reflect.deleteProperty(args, k);
+					}
+				}
+
+				Object.assign(args, fixed);
 			}
 
 			const a = args as ActionArgs & {
@@ -401,7 +416,7 @@ export function registerComputer(server: McpServer, memory = new MemoryStore(), 
 			}
 
 			if (a.action === 'run_sequence' && a.sequence) {
-				const parsed = sequenceSchema.safeParse(a.sequence);
+				const parsed = sequenceSchema.safeParse(lenient(a.sequence));
 				if (!parsed.success) {
 					const issue = parsed.error.issues[0];
 					throw new Error(`sequence.${issue?.path.join('.') ?? ''}: ${issue?.message ?? 'invalid'}`);
@@ -421,7 +436,12 @@ export function registerComputer(server: McpServer, memory = new MemoryStore(), 
 
 			show.caption(narrate(a), {ttl: 1.5 + (pace.paceMs / 1000)});
 			const watched = changeActions.has(a.action) ? await snapshot() : undefined;
-			const result = await withChanges(await trace.around(a, 'call', async () => performAction(a, space, show), (r) => r.structuredContent), watched, space);
+			let result = await withChanges(await trace.around(a, 'call', async () => performAction(a, space, show), (r) => r.structuredContent), watched, space);
+			// Focusing an app is nearly always followed by a look at it: send the outline now, saving that turn
+			if (a.action === 'focus_app' && !result.isError) {
+				result = await withOutline(result, {app: a.app, window: a.window}, space);
+			}
+
 			await sleep(pace.paceMs);
 			if ((a.action === 'find' || a.action === 'click_text') && result.structuredContent) {
 				learner.afterFind(result.structuredContent, a.app);
@@ -451,6 +471,8 @@ type ActionArgs = {
 	gone?: boolean | undefined;
 	change?: {region?: number[]} | undefined;
 	timeout?: number | undefined;
+	patient?: boolean | undefined;
+	quality?: number | undefined;
 	language?: ScriptLanguage | undefined;
 	any?: string[] | undefined;
 	distance?: number | undefined;
@@ -591,7 +613,7 @@ async function ensureGameView(space: ScreenSpace): Promise<{x: number; y: number
 async function performAction(args: ActionArgs, space: ScreenSpace, show: Presenter): Promise<CallToolResult> {
 	const {
 		action, coordinate, text, start_coordinate: startCoordinate, offset, duration, sequence,
-		app, window, role, index, button, gone, change, timeout, language, any, distance, press,
+		app, window, role, index, button, gone, change, timeout, language, any, distance, press, patient,
 	} = args;
 	const {scale} = space;
 
@@ -645,7 +667,7 @@ async function performAction(args: ActionArgs, space: ScreenSpace, show: Present
 
 		case 'wait_for': {
 			const waited = await waitFor({
-				text, any, role, app, window, gone, change, timeout: timeout ?? 10,
+				text, any, role, app, window, gone, change, patient, timeout: timeout ?? 10,
 			}, space);
 			showMatch(show, scale, 'match' in waited ? waited.match : undefined);
 			return jsonResult(waited);
@@ -1093,11 +1115,12 @@ async function performAction(args: ActionArgs, space: ScreenSpace, show: Present
 			const {width: imageWidth, height: imageHeight} = getApiImageSize(await screen.width(), await screen.height());
 
 			// The cursor is in logical coordinates; mark it in API image coordinates (not while it turns a game camera)
+			const quality = args.quality ?? defaultScreenshotQuality;
 			const optimizedBuffer = await encodeScreenshot(image, imageWidth, imageHeight, gameCamera
 				? undefined
 				: {
 					x: Math.floor(cursorPos.x / scale), y: Math.floor(cursorPos.y / scale),
-				});
+				}, quality);
 
 			// Convert optimized buffer to base64
 			const base64Data = optimizedBuffer.toString('base64');
@@ -1118,7 +1141,7 @@ async function performAction(args: ActionArgs, space: ScreenSpace, show: Present
 					{
 						type: 'image',
 						data: base64Data,
-						mimeType: 'image/png',
+						mimeType: quality < 100 ? 'image/jpeg' : 'image/png',
 					},
 				],
 			};
@@ -1482,6 +1505,15 @@ function withText(result: CallToolResult, key: string, text: string): CallToolRe
 		content: [...result.content, {type: 'text', text}],
 		...(result.structuredContent && {structuredContent: {...result.structuredContent, [key]: text}}),
 	};
+}
+
+/** Add the window's ui_tree outline to a result; left off when it can't be read. */
+async function withOutline(result: CallToolResult, target: {app?: string | undefined; window?: string | undefined}, space: ScreenSpace): Promise<CallToolResult> {
+	try {
+		return withText(result, 'outline', await uiTree(target, space));
+	} catch {
+		return result;
+	}
 }
 
 /** Add what's saved for an app (see Learner.firstUse) to a result, as its own text block. */

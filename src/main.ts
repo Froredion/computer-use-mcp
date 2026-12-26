@@ -23,6 +23,37 @@ import {bundleFromDir, loadFleet, refreshFleet} from './utils/fleet.js';
 import {MemoryStore, memoryDir, workflowLine} from './utils/memory.js';
 import {parseRunArgs, type RunArgs} from './utils/cli.js';
 
+/**
+ * Start the perception helper and take one throwaway capture in the background, while the client's
+ * first model request is in flight, so the first find or screenshot doesn't pay their start-up
+ * (about 0.7 s). Nothing is sent anywhere. COMPUTER_USE_MCP_WARM=0 turns it off.
+ */
+function warmUp(): void {
+	if (process.env.COMPUTER_USE_MCP_WARM === '0') {
+		return;
+	}
+
+	void (async () => {
+		try {
+			const {assertPerceptionSupported, helperCall} = await import('./utils/perceptionHelper.js');
+			assertPerceptionSupported();
+			await helperCall('thumb', {
+				x: 0, y: 0, w: 64, h: 64, maxw: 16,
+			});
+		} catch {
+			// Not supported here, or no permission yet: the first real call reports it
+		}
+
+		try {
+			const {grabScreen, encodeScreenshot, defaultScreenshotQuality} = await import('./utils/screenshot.js');
+			const image = await grabScreen();
+			await encodeScreenshot(image, 64, 36, undefined, defaultScreenshotQuality);
+		} catch {
+			// As above
+		}
+	})();
+}
+
 function setupSignalHandlers(cleanup: () => Promise<void>): void {
 	process.on('SIGINT', async () => {
 		await cleanup();
@@ -113,6 +144,7 @@ function setupSignalHandlers(cleanup: () => Promise<void>): void {
 
 		const stdioTransport = new StdioServerTransport();
 		await server.connect(stdioTransport);
+		warmUp();
 		console.error('Computer Use MCP server running on stdio');
 	} else if (transport === 'http') {
 		const app = express();

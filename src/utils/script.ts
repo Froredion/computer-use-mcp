@@ -1,4 +1,5 @@
 import {z} from 'zod';
+import {lenient} from './lenient.js';
 import {toKeys} from './xdotoolStringToKeys.js';
 import {toLogicalPoint, type ScreenSpace} from './scaling.js';
 import {compileSequence, sequenceSchema} from './sequence.js';
@@ -133,6 +134,7 @@ export const scriptStepSchema = z.strictObject({
 	change: z.object({region: z.array(z.number()).length(4).optional()}).strict().optional().describe('For wait_for'),
 	pixel: pixelCheckSchema.optional().describe('For assert and if: the colour at coordinate must match'),
 	any: z.array(z.string().min(1)).min(2).max(10).optional().describe('For wait_for: wait until any of these texts appears; the result names which'),
+	patient: z.boolean().optional().describe('For wait_for: wait the full timeout even once the screen stops changing'),
 	retry: z.number().int().min(1).max(maxRetries).optional().describe('Try this step again up to this many times if it fails'),
 	until: conditionSchema.optional().describe('For repeat: stop once this holds (checked before each pass)'),
 	times: z.number().int().min(1).max(maxRepeatTimes).optional().describe(`For repeat: at most this many passes (default ${defaultRepeatTimes})`),
@@ -223,7 +225,7 @@ export function flattenSteps(steps: ScriptStep[]): ScriptStep[] {
  * "step 2.then.0 (key): …" inside a block) on the first problem.
  */
 export function validateScript(input: unknown, space: ScreenSpace): ValidatedScript {
-	const parsed = scriptSchema.safeParse(input);
+	const parsed = scriptSchema.safeParse(lenient(input));
 	if (!parsed.success) {
 		const issue = parsed.error.issues[0]!;
 		const path = issue.path.map(String);
