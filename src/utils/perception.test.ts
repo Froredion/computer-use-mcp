@@ -32,7 +32,13 @@ describe('matchKind', () => {
 		expect(matchKind('178377', '178 377')).toBe('exact');
 		expect(matchKind('4,821 × 37 = 178\u202F377', '178377')).toBe('contains');
 		expect(matchKind('178,378', '178377')).toBeUndefined();
-		expect(matchKind('Build 178,377', 'build 178377')).toBeUndefined();
+		expect(matchKind('Build 178,377', 'build 178377')).toBe('exact');
+		expect(matchKind('Display is 178,377', 'Display is 178377')).toBe('exact');
+		expect(matchKind('Display is 178\u202F377', 'display is 178377')).toBe('exact');
+		expect(matchKind('Page 1 2', 'page 12')).toBeUndefined();
+		expect(matchKind('Items 1,2', 'items 12')).toBeUndefined();
+		expect(matchKind('Total 1,234,567 rows', 'total 1234567')).toBe('prefix');
+		expect(matchKind('Display is 178,378', 'Display is 178377')).toBeUndefined();
 	});
 
 	it('normalizes whitespace, smart quotes and trailing colons', () => {

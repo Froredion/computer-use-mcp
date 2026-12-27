@@ -94,9 +94,12 @@ export function matchKind(candidate: string, query: string): MatchKind | undefin
 		return 'contains';
 	}
 
-	// A number matches however its digits are grouped: "178377" finds "178,377", "178 377" and back
-	if (numberQuery.test(q) && /\d/.test(q)) {
-		const strip = (x: string) => x.replace(digitGrouping, '');
+	// A number matches however its digits are grouped: "178377" finds "178,377", "178 377" and back. In a phrase
+	// too ("Display is 178377" finds Windows Calculator's "Display is 178,377"), but there only a separator
+	// followed by three digits groups them: "page 12" shouldn't find "Page 1 2"
+	if (/\d/.test(q)) {
+		const grouping = numberQuery.test(q) ? digitGrouping : phraseDigitGrouping;
+		const strip = (x: string) => x.replace(grouping, '');
 		const cn = strip(c);
 		const qn = strip(q);
 		if (cn === qn) {
@@ -113,8 +116,9 @@ export function matchKind(candidate: string, query: string): MatchKind | undefin
 	return undefined;
 }
 
-/** A query that's only a number (digits with grouping, decimal point or sign), and the separators that group digits. */
+/** A query that's only a number (digits with grouping, decimal point or sign), and the separators that group digits (in a phrase, only before a group of three). */
 const numberQuery = /^[-+]?[\d\s,.'\u00A0\u202F]+$/;
+const phraseDigitGrouping = /(?<=\d)[,\s'\u00A0\u202F](?=\d{3}(?!\d))/g;
 const digitGrouping = /(?<=\d)[,\s'\u00A0\u202F](?=\d)/g;
 
 /** "AXButton" -> "button", "AXStaticText" -> "statictext". */
