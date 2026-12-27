@@ -41,7 +41,39 @@ why there's no Linux bench yet).
 
 ### Windows
 
-Not measured yet. The same four jobs run on Windows (see [Running it on Windows](#running-it-on-windows)):
+2026-12-27, Claude Sonnet 5.5, a Windows 11 Pro laptop (build 26300, 2560×1600 at 100% for the run),
+2 runs per job and setup. All 42 runs passed. Seconds are work time (from the session's first call to its
+last, the same clock as the macOS table's later runs), not counting Claude Code's start-up and the final answer.
+
+| Job | Original | This fork, empty memory | This fork, with memory |
+| --- | --- | --- | --- |
+| T1 Calculator: 4821 × 37 | 6.7 s, 4 calls | 9.7 s, 2 calls* | 3.4 s, 3 calls |
+| T2 Notepad: type a note, save it through the Save dialog | 35.5 s, 22 calls | 11.4 s, 9 calls | 11.1 s, 8.5 calls |
+| T3 Edge: open example.com, follow its link | 10.2 s, 6 calls | 5.1 s, 2 calls | 4.7 s, 1 call |
+| T4 Settings: read the Windows version and OS build | 54.8 s, 29 calls | 22.5 s, 4.5 calls* | 22.5 s, 7 calls |
+| **Average, T1-T4** | **26.8 s, 15.3 calls, 7.5 screenshots, $0.111** | **12.2 s, 4.4 calls, 0.9 screenshots, $0.059** | **10.4 s, 4.9 calls, 1.3 screenshots, $0.058** |
+| H1 File Explorer: rename a file | 11.6 s, 7 calls | 6.1 s, 4 calls | 9.8 s, 4 calls |
+| H2 Edge: fill in and submit a sign-up form | 12.2 s, 10 calls | 6.0 s, 2.5 calls | 10.8 s, 6 calls |
+| H3 Settings: read whether the mode is Light, Dark or Custom | 13.7 s, 7 calls | 6.1 s, 2.5 calls | 4.5 s, 2.5 calls |
+| **Average, held out (H1-H3)** | **12.5 s, 8 calls, 3.7 screenshots, $0.063** | **6.1 s, 3 calls, 0.5 screenshots, $0.048** | **8.4 s, 4.2 calls, 0.5 screenshots, $0.057** |
+
+\* Two things the run found, fixed since. Calculator: the model waited for "Display is 178377" and Windows
+Calculator shows "178,377"; a number now matches however its digits are grouped inside a phrase too. Rerun
+with the fix: 3.0 s of work, 3 calls, either setup. Settings: music was playing in another window, so the
+screen never looked still and each wait for text that wasn't there ran its full 10 s; a wait now judges
+stillness by the window it searches. Settings stays the slowest job even so (21.6 s of work in the rerun):
+it opens as a small window with About scrolled out of sight, and the model scrolls and searches for it.
+
+What it shows:
+
+- About twice as fast as the original on both sets, at half the cost, with a fifth to a tenth of the screenshots.
+- The Save dialog is where Windows trails macOS: 9 calls against 3.5, since `save_as` (one-call save) is macOS-only for now.
+- Memory didn't help on the held-out jobs (8.4 s against 6.1 s with an empty memory); why is not looked into yet.
+
+Caveats as for macOS: 2 runs per cell on one machine, and it was a person's own desktop (other apps open,
+music playing), not a clean one.
+
+The jobs match the macOS ones one for one:
 
 | Job | macOS | Windows |
 | --- | --- | --- |
@@ -49,6 +81,9 @@ Not measured yet. The same four jobs run on Windows (see [Running it on Windows]
 | T2 | TextEdit: type a note, save it through the Save dialog | Notepad: the same note, saved through the Save dialog |
 | T3 | Safari: open example.com, follow its link | Microsoft Edge (in its own profile): the same |
 | T4 | System Settings: read the macOS version | Settings: read the Windows version and OS build |
+| H1 | Finder: rename a file | File Explorer: the same |
+| H2 | Safari: fill in and submit a sign-up form | Edge: the same |
+| H3 | System Settings: Appearance (Light, Dark or Auto) | Settings: mode (Light, Dark or Custom) |
 
 ## Method
 
@@ -106,7 +141,8 @@ in the folder its record names (`run_dir`), so a slow or failed run can be read 
 - Edge's bench profile prepared once. The Edge job runs Edge with its own profile, in
   `%LOCALAPPDATA%\cu-bench-edge`, so it never touches yours and closes only its own windows. Open it
   once with `npm run bench:real -- --edge-profile`, dismiss any welcome, sign-in or sync screens, and
-  close it; later runs start straight on a blank tab.
+  close it; later runs start straight on a blank tab. If Windows signs the profile in to your Microsoft
+  account by itself, sign it out there (Settings → Profiles → Sign out), or the model sees what syncs.
 
 Like on the Mac, it won't start while Calculator, Notepad or a visible Edge window is open, since it
 closes those between runs (Settings is closed and reopened regardless: it holds nothing to lose).
