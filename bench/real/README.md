@@ -34,7 +34,10 @@ What it shows:
 - With memory, a job done before is often one call: the script kept from the earlier run is replayed.
 
 Caveats: 2 runs per cell on one Mac; timings vary from run to run (most for the original), and with
-the model and its load. Treat it as a direction and a magnitude, not a precise ratio.
+the model and its load. Treat it as a direction and a magnitude, not a precise ratio. These are four
+jobs we chose; they measure speed, not general capability. For that, see
+[What these benchmarks don't show](../../README.md#what-these-benchmarks-dont-show) (OSWorld, and
+why there's no Linux bench yet).
 
 ### Windows
 

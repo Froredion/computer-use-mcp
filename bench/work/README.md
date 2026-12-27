@@ -5,6 +5,10 @@ and ends with a scripted check of the *result* (the file it produced), scored it
 measures where the time goes, so a faster executor (saved workflows, the small action policy in
 `docs/action-policy-plan.md`) shows up as less time spent in Claude.
 
+The tasks are ours, so a pass here says the server does these jobs, not how capable it is in
+general. A public suite such as OSWorld would; see
+[What these benchmarks don't show](../../README.md#what-these-benchmarks-dont-show).
+
 ```sh
 npm run build
 node bench/work/run.mjs [--reps 3] [--only A1] [--model claude-sonnet-5-5] [--conditions cold,warm] \

@@ -108,6 +108,12 @@ The whole job is usually 2 to 5 calls: what's in view, one script with the picku
 
 The design choices above were tested with an eval of real Claude sessions against the server with a fake screen ([`eval/memory`](eval/memory)). It covers whether the model replays the right saved workflow, keeps passwords out of memory, ignores a planted note, writes valid scripts, and finishes jobs it can't predict in one script.
 
+### What these benchmarks don't show
+
+The jobs above are our own: a handful per suite, written alongside the server and run a few times each. They show the server getting faster on work we chose. They don't show how capable it is in general, and a suite we write ourselves can end up shaped around what the server already does well. The gap is a public benchmark with many tasks we didn't write, such as [OSWorld](https://os-world.github.io) (hundreds of real desktop tasks, each checked by script). That would tell us what it can and can't do, and give us failures to work on.
+
+OSWorld runs mostly on Ubuntu, and there's no Linux bench here yet. On Linux this server is also mostly the plain actions: `ui_tree`, `find`, OCR and the native input players are macOS and Windows only. So running OSWorld today would mostly measure the model, not the speed work. Getting there means a Linux bench, and probably Linux support for reading the screen as text (AT-SPI for the outline, an on-device OCR). For Windows, OSWorld's Windows tasks or [Windows Agent Arena](https://github.com/microsoft/WindowsAgentArena) would test the code paths we actually ship.
+
 ## Installation
 
 This fork isn't published to npm (`npx computer-use-mcp` installs the upstream package), so build it from source:
