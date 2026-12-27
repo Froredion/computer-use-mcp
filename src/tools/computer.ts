@@ -1,3 +1,8 @@
+import {existsSync, readdirSync} from 'node:fs';
+import {homedir} from 'node:os';
+import {
+	basename, dirname, isAbsolute, join,
+} from 'node:path';
 import type {McpServer} from '@modelcontextprotocol/sdk/server/mcp.js';
 import type {CallToolResult} from '@modelcontextprotocol/sdk/types.js';
 import {z} from 'zod';
@@ -148,6 +153,7 @@ const ActionEnum = z.enum([
 	'app_script',
 	'run_script',
 	'run_subgoal',
+	'save_as',
 	'detect',
 	'walk_to',
 	'train_detector',
@@ -180,6 +186,7 @@ const actionDescription = `The action:
 * clipboard_get, clipboard_set (text)
 * app_script (text: the script; language: applescript, jxa or powershell, default for the platform): run it and return its output (unless the server turns it off)
 * run_script: a whole job in one call (${{steps: 'see script', code: 'see code: the job as JavaScript', both: 'see script, or code to write it as JavaScript'}[scriptForm()]}). run_sequence: timed, simultaneous input (see sequence)
+* save_as (text: the file's path, e.g. "~/Documents/report" or "/Users/me/notes/todo.txt"; app optional): save the frontmost document there in one call (macOS): opens the save sheet (Command-S, or Command-Shift-S for a document saved before), goes to the folder, sets the name, presses Save and checks the file is on disk. Won't replace an existing file. Use it instead of driving a save sheet step by step
 * run_subgoal (subgoals: [{target, value?}], app optional): fill and press labelled controls by their labels, without coordinates or screenshots: a text field gets value typed, a dropdown or radio group gets the option named value, a checkbox gets true/false, a button or link (no value) is pressed. Each control is read back to check it. Stops at the first one it isn't sure of (no match, two matches, risky button like Delete/Send/Pay unless risky_ok, value didn't stick) and returns the candidates and the window's outline, so you can do that step yourself and carry on. text: wait for this text after the last subgoal
 ui_tree, find, click_text, wait_for, pixel and focus_app work on macOS and Windows.${detectorOn()
 	? `
@@ -408,6 +415,10 @@ export function registerComputer(server: McpServer, memory = new MemoryStore(), 
 					scriptResultToTool({...result, ...(saved ? {workflow: saved.name} : {}), ...kept}),
 					learner.firstUse(saved?.app ?? learner.currentApp),
 				), result.ok ? watched : undefined, space);
+			}
+
+			if (a.action === 'save_as') {
+				return saveAs(a, space, show, {goal, pace});
 			}
 
 			if (a.action === 'run_subgoal') {
@@ -1096,6 +1107,9 @@ async function performAction(args: ActionArgs, space: ScreenSpace, show: Present
 		case 'run_subgoal':
 			throw new Error('run_subgoal is handled by the tool, not as a single action');
 
+		case 'save_as':
+			throw new Error('save_as is handled by the tool, not as a single action');
+
 		case 'screenshot':
 		case 'zoom':
 		case 'get_screenshot': {
@@ -1274,6 +1288,117 @@ async function withChanges(result: CallToolResult, before: Snapshot | undefined,
 	} catch {
 		return result;
 	}
+}
+
+/** JSON string literal for code built here. */
+const js = (v: string) => JSON.stringify(v);
+
+/**
+ * save_as: a save sheet driven in one call, as JavaScript through the same runner as run_script, so
+ * a failure returns the failing step and the window's outline. macOS's NSSavePanel: Command-Shift-G
+ * takes a folder path, and the name field is labelled "Save As".
+ */
+async function saveAs(a: ActionArgs, space: ScreenSpace, show: Presenter, {goal, pace}: {goal: string | undefined; pace: PaceSettings}): Promise<CallToolResult> {
+	if (process.platform !== 'darwin') {
+		throw new Error('save_as works on macOS; elsewhere drive the save dialog with run_script (type the full path into its file name box)');
+	}
+
+	const raw = a.text?.trim();
+	if (!raw) {
+		throw new Error('text required for save_as: the path to save to, e.g. "~/Documents/report"');
+	}
+
+	const full = raw.startsWith('~') ? join(homedir(), raw.slice(1)) : raw;
+	if (!isAbsolute(full)) {
+		throw new Error(`save_as needs a full path ("~/…" or "/…"), not "${raw}"`);
+	}
+
+	const folder = dirname(full);
+	const name = basename(full);
+	if (!existsSync(folder)) {
+		throw new Error(`The folder ${folder} doesn't exist`);
+	}
+
+	const already = () => readdirSync(folder).filter((f) => f === name || f.startsWith(`${name}.`));
+	if (already().length > 0) {
+		throw new Error(`${join(folder, already()[0]!)} already exists; save_as won't replace it`);
+	}
+
+	const elapsed = performance.now();
+	// One try: the sheet (opened with these keys), its folder, the name, Save. Returns the saved path, or a
+	// result to hand back as the failure
+	const attempt = async (openSheet: string): Promise<{path: string} | {fail: CallToolResult}> => {
+		const code = [
+			a.app ? `await focus_app(${js(a.app)});` : '',
+			openSheet,
+			'await wait(0.8);',
+			'await key("cmd+shift+g");',
+			'await wait(0.8);',
+			`await type(${js(`${folder}\n`)});`,
+			// (its folder pop-up button, not OCR, which could read the path still being typed)
+			`await wait_for(${js(basename(folder))}, {role: "popupbutton", timeout: 5, patient: true});`,
+		].filter(Boolean).join('\n');
+		const {result: opened} = await runCodeJob(code, space, show, {goal, pace});
+		if (!opened.ok) {
+			return {fail: scriptResultToTool({...opened, ok: false})};
+		}
+
+		// The name through the accessibility interface by its label, read back; then Save, the sheet's default button
+		const named = await runSubgoalTool({app: a.app, subgoals: [{target: 'Save As:', value: name}]}, space, show);
+		if (!named.ok) {
+			return {fail: jsonResult({...named, ok: false, error: `Couldn't set the name to ${name} in the save sheet`})};
+		}
+
+		await runCodeJob('await key("Return");', space, show, {goal, pace});
+		// The proof is the file on disk (not the sheet closing: reading the screen while an app writes can
+		// stall). It can land a moment after Save
+		for (let i = 0; i < 40; i++) {
+			const saved = already();
+			if (saved.length > 0) {
+				return {path: join(folder, saved[0]!)};
+			}
+
+			// eslint-disable-next-line no-await-in-loop
+			await sleep(200);
+		}
+
+		return {
+			fail: jsonResult({
+				ok: false,
+				error: `Save was pressed, but nothing named ${name} appeared in ${folder} within 8 s: check the window (a sheet may still be open asking something)`,
+				ui_tree: await uiTree({app: a.app}, space).catch(() => undefined),
+			}),
+		};
+	};
+
+	// It must still be there a second later: TextEdit renames a new document's iCloud draft after its first
+	// line a few seconds after it's made, and a save in that window is moved back to iCloud ~0.1 s later
+	const stays = async (path: string) => {
+		await sleep(1000);
+		return existsSync(path);
+	};
+
+	// A document saved before has no sheet on Command-S; Save As is Option-Shift-Command-S (Shift-Command-S is
+	// Duplicate). The sheet can take a few seconds to slide in, so wait for it before trying the other
+	const first = await attempt('await key("cmd+s");\ntry { await wait_for("Save As", {timeout: 4, patient: true}); } catch { await key("cmd+alt+shift+s"); await wait_for("Save As", {timeout: 5, patient: true}); }');
+	if ('fail' in first) {
+		return first.fail;
+	}
+
+	if (await stays(first.path)) {
+		return jsonResult({saved: first.path, elapsed_ms: Math.round(performance.now() - elapsed)});
+	}
+
+	const second = await attempt('await key("cmd+alt+shift+s");\nawait wait_for("Save As", {timeout: 5, patient: true});');
+	if ('fail' in second) {
+		return second.fail;
+	}
+
+	if (await stays(second.path)) {
+		return jsonResult({saved: second.path, elapsed_ms: Math.round(performance.now() - elapsed), note: 'saved twice: the app moved the first save away (TextEdit renaming its iCloud draft)'});
+	}
+
+	return jsonResult({ok: false, error: `${name} was saved in ${folder} twice and moved away both times by the app`});
 }
 
 /**

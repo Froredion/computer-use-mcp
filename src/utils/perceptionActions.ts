@@ -108,7 +108,24 @@ export type FindResult = {matches: Match[]; tree: Tree; ms: number; searched: ('
  * only partial matches (an exact OCR match then ranks first, see mergeOcrFallback).
  * `ocr: false` skips the fallback, for polling loops that run OCR less often than they read the tree.
  */
-export async function findText(text: string, role: string | undefined, target: Target, space: ScreenSpace, ocr = true): Promise<FindResult> {
+/** An OCR has finished in this process, so macOS's text-recognition model is loaded. */
+let ocrWarm = false;
+
+/**
+ * How long one OCR may take: normally 0.1-0.3 s, but the first in a process loads the model, and a
+ * read has been seen to hang (once for the whole 120 s) as a window closed. A wait polls again instead.
+ */
+export function ocrTimeoutMs(polling: boolean): number {
+	if (!ocrWarm) {
+		return 60_000;
+	}
+
+	return polling ? 5000 : 20_000;
+}
+
+const isHelperTimeout = (error: unknown) => error instanceof Error && error.message.includes('perception helper timed out');
+
+export async function findText(text: string, role: string | undefined, target: Target, space: ScreenSpace, ocr = true, polling = false): Promise<FindResult> {
 	const t0 = performance.now();
 	const screen = screenRect(space);
 	const tree = await getTree(target);
@@ -121,7 +138,8 @@ export async function findText(text: string, role: string | undefined, target: T
 	}
 
 	const region = (tree.window && intersect(tree.window, screen)) ?? screen;
-	const recognised = await helperCall<{lines: OcrLine[]}>('ocrfind', {...region, text}, 120_000);
+	const recognised = await helperCall<{lines: OcrLine[]}>('ocrfind', {...region, text}, ocrTimeoutMs(polling));
+	ocrWarm = true;
 	return {
 		matches: mergeOcrFallback(matches, findInOcr(recognised.lines, text)), tree, ms: ms(t0), searched: ['ax', 'ocr'],
 	};
@@ -380,11 +398,16 @@ export async function waitFor(
 			let r: FindResult | undefined;
 			try {
 				// eslint-disable-next-line no-await-in-loop
-				r = await findText(text, opts.role, opts, space, useOcr);
+				r = await findText(text, opts.role, opts, space, useOcr, true);
 			} catch (error) {
-				// An app still starting, or a window not open yet (or already closed), is waited out
-				if (!isMissingTarget(error)) {
+				// An app still starting, a window not open yet (or already closed), or a read that stalled
+				// (the helper restarts) is waited out: the next poll looks again
+				if (!isMissingTarget(error) && !isHelperTimeout(error)) {
 					throw error;
+				}
+
+				if (isHelperTimeout(error)) {
+					lastOcr = performance.now();
 				}
 			}
 

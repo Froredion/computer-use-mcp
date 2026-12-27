@@ -40,6 +40,10 @@ function warmUp(): void {
 			await helperCall('thumb', {
 				x: 0, y: 0, w: 64, h: 64, maxw: 16,
 			});
+			// Loads the text-recognition model, which the first find or wait_for otherwise waits for
+			await helperCall('ocrfind', {
+				x: 0, y: 0, w: 200, h: 40, text: 'warm',
+			}, 60_000);
 		} catch {
 			// Not supported here, or no permission yet: the first real call reports it
 		}
