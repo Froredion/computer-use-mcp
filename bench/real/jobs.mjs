@@ -7,7 +7,7 @@ import {
 	existsSync, readdirSync, readFileSync, rmSync, writeFileSync,
 } from 'node:fs';
 import {homedir, tmpdir} from 'node:os';
-import {dirname, join} from 'node:path';
+import {basename, dirname, join} from 'node:path';
 import {pathToFileURL} from 'node:url';
 
 export const guard = ' Only work in that app; leave every other window alone.';
@@ -248,7 +248,7 @@ export function windowsJobs({benchDir}) {
 				open: () => ps('Start-Process notepad.exe'),
 				quit() {
 					kill('Notepad');
-					discardNotepadTabs();
+					discardNotepadTabs(benchDir);
 				},
 				inUse: () => running('Notepad'),
 				// The full path, since the Save dialog doesn't expand ~
@@ -343,20 +343,44 @@ function readWindowsMode() {
 
 /**
  * Windows 11 Notepad keeps each open tab, saved or not, in its TabState folder and reopens them all on the next
- * launch, so a killed run's tab would greet the next run. Removes the tabs holding the bench's note (in full or
- * partly typed: Notepad stores the text as UTF-16), with the files that go with them, and nothing else.
+ * launch, so a killed run's tab would greet the next run. Removes the bench's tabs, with the files that go with
+ * them, and nothing else: an unsaved tab holds the note's text, a saved one the path of the file in BENCHDIR
+ * (both as UTF-16, at either byte alignment). Notepad may hold a file a moment after it's killed: retried.
  */
-function discardNotepadTabs() {
+function discardNotepadTabs(benchDir) {
 	const dir = join(process.env.LOCALAPPDATA ?? '', 'Packages', 'Microsoft.WindowsNotepad_8wekyb3d8bbwe', 'LocalState', 'TabState');
 	if (!process.env.LOCALAPPDATA || !existsSync(dir)) {
 		return;
 	}
 
-	const marker = Buffer.from(noteText.slice(0, 'Benchmark note'.length), 'utf16le');
-	const files = readdirSync(dir);
-	const ours = new Set(files.filter((f) => readFileSync(join(dir, f)).includes(marker)).map((f) => f.split('.')[0]));
-	for (const file of files.filter((f) => ours.has(f.split('.')[0]))) {
-		rmSync(join(dir, file), {force: true});
+	const markers = ['benchmark note', `${basename(benchDir)}\\note1`.toLowerCase()];
+	const isOurs = (buf) => [buf, buf.subarray(1)].some((b) => {
+		const text = b.toString('utf16le').toLowerCase();
+		return markers.some((m) => text.includes(m));
+	});
+	for (let attempt = 0; attempt < 10; attempt++) {
+		const files = readdirSync(dir);
+		const ours = new Set(files.filter((f) => {
+			try {
+				return isOurs(readFileSync(join(dir, f)));
+			} catch {
+				return false;
+			}
+		}).map((f) => f.split('.')[0]));
+		let locked = false;
+		for (const file of files.filter((f) => ours.has(f.split('.')[0]))) {
+			try {
+				rmSync(join(dir, file), {force: true});
+			} catch {
+				locked = true;
+			}
+		}
+
+		if (!locked) {
+			return;
+		}
+
+		Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 300);
 	}
 }
 
