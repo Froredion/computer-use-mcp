@@ -315,6 +315,8 @@ export async function settleScreen(space: ScreenSpace, opts?: {quietMs?: number;
 /** How long the screen must be still, and the wait have lasted, before wait_for gives up on text early. */
 const giveUpStillMs = 1500;
 const giveUpAfterMs = 2000;
+/** An app with no window for this long isn't about to show one (one just launched usually shows it within a second or two). */
+const windowlessGiveUpMs = 4000;
 
 /** Tracks how long the screen has looked the same, one grey thumbnail per check(). */
 function stillWatch(space: ScreenSpace, now: () => number = () => performance.now()) {
@@ -407,6 +409,8 @@ export async function waitFor(
 	const still = !opts.gone && !opts.patient ? stillWatch(space) : undefined;
 	const stillEveryMs = 250;
 	let lastStill = -Infinity;
+	// Since when the app has had no window at all (it runs, but its last window closed)
+	let windowlessSince: number | undefined;
 	for (;;) {
 		const useOcr = Boolean(opts.gone) || performance.now() - lastOcr >= ocrEveryMs;
 		let first: Match | undefined;
@@ -423,9 +427,15 @@ export async function waitFor(
 					throw error;
 				}
 
-				if (isHelperTimeout(error)) {
-					lastOcr = performance.now();
+				// A window that isn't there was looked at too: nothing in it to read
+				lastOcr = performance.now();
+				if (error instanceof HelperError && error.code === 'no_window') {
+					windowlessSince ??= performance.now();
 				}
+			}
+
+			if (r) {
+				windowlessSince = undefined;
 			}
 
 			if (r?.searched.includes('ocr')) {
@@ -455,6 +465,11 @@ export async function waitFor(
 		const left = deadline - performance.now();
 		if (left <= 0) {
 			break;
+		}
+
+		// An app with no window shows no text, however long it's waited for: say so, rather than wait the timeout
+		if (windowlessSince !== undefined && !opts.gone && !opts.patient && performance.now() - windowlessSince >= windowlessGiveUpMs) {
+			throw new Error(`wait_for gave up after ${(ms(t0) / 1000).toFixed(1)} s: ${opts.app ?? 'the app'} has no open window, so ${texts.map((t) => `"${t}"`).join(' or ')} can't appear in it. Open one first (a shortcut such as cmd+n) (${polls} checks)`);
 		}
 
 		// The still check costs a thumbnail (~100 ms), so it runs every stillEveryMs, not every poll

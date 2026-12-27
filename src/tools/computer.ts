@@ -1293,6 +1293,9 @@ async function withChanges(result: CallToolResult, before: Snapshot | undefined,
 	}
 }
 
+/** What save_as proved, so the model doesn't spend a turn looking again (bench/real runs read the file or window back after it). */
+const savedChecked = 'the file is on disk under this name and stayed there: the save is done, nothing to check again';
+
 /** JSON string literal for code built here. */
 const js = (v: string) => JSON.stringify(v);
 
@@ -1407,7 +1410,7 @@ async function saveAs(a: ActionArgs, space: ScreenSpace, show: Presenter, {goal,
 	}
 
 	if ('path' in first && await stays(first.path)) {
-		return jsonResult({saved: first.path, elapsed_ms: Math.round(performance.now() - elapsed)});
+		return jsonResult({saved: first.path, checked: savedChecked, elapsed_ms: Math.round(performance.now() - elapsed)});
 	}
 
 	const second = await attempt('await key("cmd+alt+shift+s");\nawait wait_for("Save As", {timeout: 5, patient: true});');
@@ -1416,7 +1419,9 @@ async function saveAs(a: ActionArgs, space: ScreenSpace, show: Presenter, {goal,
 	}
 
 	if ('path' in second && await stays(second.path)) {
-		return jsonResult({saved: second.path, elapsed_ms: Math.round(performance.now() - elapsed), note: 'saved twice: the app moved the first save away (TextEdit renaming its iCloud draft)'});
+		return jsonResult({
+			saved: second.path, checked: savedChecked, elapsed_ms: Math.round(performance.now() - elapsed), note: 'saved twice: the app moved the first save away (TextEdit renaming its iCloud draft)',
+		});
 	}
 
 	return jsonResult({ok: false, error: `${name} was saved in ${folder} twice and moved away both times by the app`});
