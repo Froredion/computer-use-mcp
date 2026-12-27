@@ -246,7 +246,10 @@ export function windowsJobs({benchDir}) {
 				id: 'T2-notepad-save',
 				app: 'Notepad',
 				open: () => ps('Start-Process notepad.exe'),
-				quit: () => kill('Notepad'),
+				quit() {
+					kill('Notepad');
+					discardNotepadTabs();
+				},
 				inUse: () => running('Notepad'),
 				// The full path, since the Save dialog doesn't expand ~
 				prompt: `In Notepad, which is open, make a new document containing exactly this text: ${noteText} Then save it in the folder ${benchDir} with the name note1.${guard}`,
@@ -335,6 +338,25 @@ function readWindowsMode() {
 		return {apps: v.AppsUseLightTheme ?? undefined, system: v.SystemUsesLightTheme ?? undefined};
 	} catch {
 		return {};
+	}
+}
+
+/**
+ * Windows 11 Notepad keeps each open tab, saved or not, in its TabState folder and reopens them all on the next
+ * launch, so a killed run's tab would greet the next run. Removes the tabs holding the bench's note (in full or
+ * partly typed: Notepad stores the text as UTF-16), with the files that go with them, and nothing else.
+ */
+function discardNotepadTabs() {
+	const dir = join(process.env.LOCALAPPDATA ?? '', 'Packages', 'Microsoft.WindowsNotepad_8wekyb3d8bbwe', 'LocalState', 'TabState');
+	if (!process.env.LOCALAPPDATA || !existsSync(dir)) {
+		return;
+	}
+
+	const marker = Buffer.from(noteText.slice(0, 'Benchmark note'.length), 'utf16le');
+	const files = readdirSync(dir);
+	const ours = new Set(files.filter((f) => readFileSync(join(dir, f)).includes(marker)).map((f) => f.split('.')[0]));
+	for (const file of files.filter((f) => ours.has(f.split('.')[0]))) {
+		rmSync(join(dir, file), {force: true});
 	}
 }
 
