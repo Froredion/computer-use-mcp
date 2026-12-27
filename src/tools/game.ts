@@ -80,14 +80,24 @@ async function startStream(det: Detector, region: {x: number; y: number; w: numb
 
 	try {
 		await helperCall('stream_start', {...region, maxw: Math.min(Math.round(region.w * 2), det.info.input[1])});
+		streamUsers += 1;
 		return true;
 	} catch {
 		return false;
 	}
 }
 
+/**
+ * Walks using the one stream. A walk left running by a script that hit its time limit ends later and
+ * stopped the stream the next walk had just started ("No frame stream running"): only the last stops it.
+ */
+let streamUsers = 0;
+
 async function stopStream(): Promise<void> {
-	await helperCall('stream_stop', {}).catch(() => undefined);
+	streamUsers = Math.max(0, streamUsers - 1);
+	if (streamUsers === 0) {
+		await helperCall('stream_stop', {}).catch(() => undefined);
+	}
 }
 
 async function detectIn(det: Detector, region: {x: number; y: number; w: number; h: number}, threshold = 0.35, stream = false): Promise<{dets: Detection[]; ms: number}> {
@@ -224,7 +234,9 @@ async function walk(args: GameArgs, ctx: GameContext): Promise<CallToolResult> {
 			let arrivedAt = r.box.h / view.h;
 			// A model without a distance fit only guesses when it's close enough: after a press that did
 			// nothing, step a little closer and press again (as a player would)
-			const pressLimit = lostClose ? 3 : (guessing ? 4 : 2);
+			// A fitted model gets a third press: runs on the real screen reached a package, pressed twice
+			// 0.65 s apart for nothing, then a press about 2 s later (no step) took it
+			const pressLimit = lostClose ? 3 : (guessing ? 4 : 3);
 			// (lost close: the detector can't say whether it's still there, so only text tells)
 			const unsure = () => Boolean(still) || lostClose;
 			while (unsure() && appeared.length === 0 && presses < pressLimit) {
@@ -235,7 +247,8 @@ async function walk(args: GameArgs, ctx: GameContext): Promise<CallToolResult> {
 					arrivedAt = Math.max(arrivedAt, ((still ?? r.box).h * 1.2) / view.h);
 				}
 
-				await sleepMs(300);
+				// The game may not offer the press yet the moment the walk stops: give it longer each time
+				await sleepMs(guessing ? 300 : 300 + (presses * 400));
 				still = await pressOnce();
 				presses += 1;
 				appeared = (await readText()).filter((t) => !before.has(t));
