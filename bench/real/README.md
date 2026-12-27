@@ -78,18 +78,21 @@ Against BUA Dive (github.com/AliSharjeell/BUADive v1.0.0, a Windows agent with i
 with `--agent buadive` on Gemini Helium Low, effort low, the model its author benchmarks with), same machine,
 same day, same checks. End-to-end seconds (start to exit), since BUA Dive has no separate start-up to split off:
 
-| Job | Original | This fork (Sonnet 5.5, empty memory) | BUA Dive (Gemini Helium Low) |
-| --- | --- | --- | --- |
-| T1 Calculator | 10.8 s, 2/2 | 6.2 s, 2/2 | 8.7 s, 2/2 |
-| T2 Notepad save | 40.6 s, 2/2 | 15.8 s, 2/2 | 22.5 s, 3/3 |
-| T3 Edge link | 14.1 s, 2/2 | 8.7 s, 2/2 | 19.3 s, 2/2 |
-| T4 Settings version | 59.1 s, 2/2 | 25.0 s, 2/2 | 22.8 s, 1/2 |
-| H1 Explorer rename | 16.1 s, 2/2 | 10.1 s, 2/2 | 22.6 s, 1/2 |
-| H2 Edge form | 16.4 s, 2/2 | 9.8 s, 2/2 | 19.7 s, 2/2 |
-| H3 Settings mode | 17.2 s, 2/2 | 9.2 s, 2/2 | 16.6 s, 1/2 |
-| **Average** | **24.9 s, 14/14** | **12.1 s, 14/14** | **18.9 s, 12/15** |
+| Job | Original | This fork (Sonnet 5.5, empty memory) | This fork (Haiku 5.5, empty memory) | BUA Dive (Gemini Helium Low) |
+| --- | --- | --- | --- | --- |
+| T1 Calculator | 10.8 s, 2/2 | 6.2 s, 2/2 | 10.0 s, 2/2 | 8.7 s, 2/2 |
+| T2 Notepad save | 40.6 s, 2/2 | 15.8 s, 2/2 | 16.1 s, 2/2 | 22.5 s, 3/3 |
+| T3 Edge link | 14.1 s, 2/2 | 8.7 s, 2/2 | 12.4 s, 2/2 | 19.3 s, 2/2 |
+| T4 Settings version | 59.1 s, 2/2 | 25.0 s, 2/2 | 28.1 s, 2/2 | 22.8 s, 1/2 |
+| H1 Explorer rename | 16.1 s, 2/2 | 10.1 s, 2/2 | 17.8 s, 2/2 | 22.6 s, 1/2 |
+| H2 Edge form | 16.4 s, 2/2 | 9.8 s, 2/2 | 9.5 s, 2/2 | 19.7 s, 2/2 |
+| H3 Settings mode | 17.2 s, 2/2 | 9.2 s, 2/2 | 12.2 s, 2/2 | 16.6 s, 1/2 |
+| **Average** | **24.9 s, 14/14** | **12.1 s, 14/14** | **15.2 s, 14/14** | **18.9 s, 12/15** |
 
-This fork's T1 and T4 are from the rerun with the fixes above. One BUA Dive Notepad run is left out: the bench
+This fork's T1 and T4 (Sonnet) are from the rerun with the fixes above; Haiku ran on 2026-12-28 with them. Haiku
+took more calls than Sonnet on most jobs (4.8 against about 3.6), so it was slower here despite faster turns, but
+it cost $0.004 a run against Sonnet's $0.05-0.07; its Calculator time includes waiting for a product it worked out
+wrong (182277) before reading the right one off the display. One BUA Dive Notepad run is left out: the bench
 left an earlier run's tab open in Notepad (fixed since), so it didn't start clean. Its three failures were its
 own: File Explorer's window looked empty to it (it reported success anyway), and twice it lost the Settings
 window and stopped. Caveats: a different model on each side; each `buadive.exe run` starts its model session
