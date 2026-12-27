@@ -33,8 +33,13 @@ export function skydiveProblem() {
 		return 'Needs the ChatGPT Mac app, signed in, with Skydive available.';
 	}
 
+	return helperProblem();
+}
+
+/** What's missing for the virtual keyboard and the window reader (shared with opensky.mjs). Builds the helper. */
+export function helperProblem() {
 	if (!existsSync(fifo) || !statSync(fifo).isFIFO() || !spawnSync('pgrep', ['-f', `vhid-key --serve ${fifo}`]).stdout.length) {
-		return `Needs the virtual keyboard: the Karabiner VirtualHIDDevice daemon and \`sudo vhid-key --serve ${fifo}\` running (Skydive ignores synthetic keys).`;
+		return `Needs the virtual keyboard: the Karabiner VirtualHIDDevice daemon and \`sudo vhid-key --serve ${fifo}\` running.`;
 	}
 
 	const source = join(here, 'skydive-io.swift');
@@ -49,19 +54,19 @@ export function skydiveProblem() {
 }
 
 /** Presses keys on the virtual keyboard: one line, keys separated by spaces. */
-function keys(line) {
+export function keys(line) {
 	writeFileSync(fifo, `${line}\n`);
 }
 
-function io(...args) {
+export function io(...args) {
 	return execFileSync(helper, args, {encoding: 'utf8'});
 }
 
-/** Skydive's on-screen windows, each with the text in it. */
-function windows() {
+/** An app's on-screen windows (Skydive's by default), each with the text in it, read by OCR of each window alone. */
+export function windows(owner = 'Skydive') {
 	const dir = mkdtempSync(join(tmpdir(), 'cu-skydive-'));
 	try {
-		return io('windows').split('\n').filter(Boolean).map((l) => {
+		return io('windows', owner).split('\n').filter(Boolean).map((l) => {
 			const [id, x, y, w, h] = l.split(' ').map(Number);
 			const png = join(dir, `${id}.png`);
 			spawnSync('screencapture', ['-x', '-o', '-l', String(id), png]);

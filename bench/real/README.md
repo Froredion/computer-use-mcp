@@ -8,6 +8,7 @@ times them end to end.
 ## Results
 
 Against Skydive (the ChatGPT app's live computer use), and what it was seen doing: [SKYDIVE.md](SKYDIVE.md).
+Against Opensky (an open-source desktop agent modelled on Skydive), driven the same way: [OPENSKY.md](OPENSKY.md).
 
 ### macOS
 

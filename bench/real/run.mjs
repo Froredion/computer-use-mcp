@@ -12,6 +12,7 @@
 //   npm run bench:real -- --agent codex --model gpt-6.1-terra --conditions ours-cold [--fast]   (an OpenAI model, through `codex exec`; --fast for Codex's Fast mode)
 //   npm run bench:real -- --agent agy --model gemini-helium-low --conditions ours-cold   (a Gemini model, through the Antigravity CLI `agy -p`, signed in with `agy login`)
 //   npm run bench:real -- --agent skydive --conditions skydive   (macOS: Skydive, the ChatGPT app's live computer use; see skydive.mjs)
+//   npm run bench:real -- --agent opensky --conditions opensky --model gpt-6.1-terra --plan chatgpt-pro   (macOS: Opensky, driven like Skydive; see opensky.mjs; --model/--plan only label the records: set them to what its Settings → Your AI shows)
 //   npm run bench:real -- --edge-profile     (Windows: open the bench's Edge profile once, to dismiss its first-run screens)
 //
 // It drives this computer's real screen: run it only when nothing private is on screen.
@@ -26,6 +27,7 @@ import {
 	buaDiveAnswer, edgeProfileDir, macJobs, openEdgeProfile, resolveAgy, resolveBuaDive, resolveClaude, resolveCodex, sh, windowsJobs,
 } from './jobs.mjs';
 import {runSkydive, skydiveProblem} from './skydive.mjs';
+import {openskyProblem, openskyVersion, runOpensky} from './opensky.mjs';
 
 if (process.platform !== 'darwin' && process.platform !== 'win32') {
 	console.error('The real-screen benchmark drives macOS or Windows apps (Calculator, a text editor, a browser, the system settings); run it on a Mac or a Windows PC.');
@@ -55,19 +57,22 @@ const reps = Number(arg('reps', '2'));
 // or no CLI: Skydive in the ChatGPT app, given the prompt like a person would (skydive.mjs),
 // or a whole agent of its own: BUA Dive (`buadive.exe run`, Windows), with the model its settings name (Gemini Helium Low by default here)
 const agent = arg('agent', 'claude');
-if (!['claude', 'codex', 'agy', 'skydive', 'buadive'].includes(agent)) {
-	console.error(`--agent is claude, codex, agy, skydive or buadive, not ${agent}`);
+if (!['claude', 'codex', 'agy', 'skydive', 'buadive', 'opensky'].includes(agent)) {
+	console.error(`--agent is claude, codex, agy, skydive, buadive or opensky, not ${agent}`);
 	process.exit(2);
 }
 
 const model = arg('model', {
-	codex: 'gpt-6.1-terra', agy: 'gemini-helium-low', skydive: 'skydive', buadive: 'gemini-helium',
+	codex: 'gpt-6.1-terra', agy: 'gemini-helium-low', skydive: 'skydive', buadive: 'gemini-helium', opensky: 'gpt-6.1-terra',
 }[agent] ?? 'claude-sonnet-5-5');
+// Opensky: which sign-in and plan it ran on (labels the records), and its version
+const plan = arg('plan');
+const appVersion = agent === 'opensky' ? openskyVersion() : undefined;
 // Codex's Fast mode (sent as the priority service tier, about 1.5x on a ChatGPT plan); --ignore-user-config drops the user's own setting
 const fast = process.argv.includes('--fast');
 const only = arg('only')?.split(',');
-// BUA Dive brings its own tools: no server to compare, one condition
-const conditions = arg('conditions', agent === 'buadive' ? 'buadive' : 'upstream,ours-cold,ours-warm').split(',');
+// BUA Dive and Opensky bring their own tools: no server to compare, one condition
+const conditions = arg('conditions', ['buadive', 'opensky'].includes(agent) ? agent : 'upstream,ours-cold,ours-warm').split(',');
 const servers = {
 	upstream: resolve(arg('upstream', join(here, '../../.bench-baseline/dist/main.js'))),
 	ours: resolve(arg('ours', join(here, '../../dist/main.js'))),
@@ -281,9 +286,10 @@ function splitClock(out, arrivals, wallMs) {
 	return {boot_s: s(boot), work_s: s(Math.max(0, end - boot)), answer_s: s(Math.max(0, wallMs - end))};
 }
 
-/** A Skydive run: no tool calls to count, only the time from Return to the checker passing (see skydive.mjs). */
+/** A Skydive or Opensky run: no tool calls to count, only the time from Return to the checker passing (see skydive.mjs, opensky.mjs). */
 async function runOneSkydive(task, condition, rep, runDir) {
-	const {pass, wallMs, startMs, answer, events, infraError} = await runSkydive(task, {evidence: join(runDir, 'pass.png')});
+	const run = agent === 'opensky' ? runOpensky : runSkydive;
+	const {pass, wallMs, startMs, waitedMs, connectMs, appError, frontApps, answer, events, infraError} = await run(task, {evidence: join(runDir, 'pass.png')});
 	const record = {
 		task: task.id,
 		os: platform.os,
@@ -298,8 +304,16 @@ async function runOneSkydive(task, condition, rep, runDir) {
 		answer_s: 0,
 		tool_calls: 0,
 		screenshots: 0,
+		// Opensky connects after Return (Skydive before): that part of work_s, for a like-for-like reading
+		...(connectMs === undefined ? {} : {connect_s: Math.round(connectMs / 100) / 10}),
+		// Opensky: its own give-up message, and every app seen in front during the run (another app there means someone else used the screen)
+		...(appError ? {app_error: appError} : {}),
+		...(waitedMs ? {waited_for_quiet_s: Math.round(waitedMs / 1000)} : {}),
+		...(frontApps ? {front_apps: frontApps} : {}),
 		agent,
 		model,
+		...(plan ? {plan} : {}),
+		...(appVersion ? {app_version: appVersion} : {}),
 		infra_error: infraError,
 		answer: answer.slice(0, 300),
 		run_dir: runDir,
@@ -383,7 +397,7 @@ async function runOneBuaDive(task, condition, rep, runDir) {
 async function runOne(task, condition, rep, memoryDir) {
 	await setup(task);
 	const runDir = mkdtempSync(join(tmpdir(), `cu-real-${task.id}-${condition}-`));
-	if (agent === 'skydive') {
+	if (agent === 'skydive' || agent === 'opensky') {
 		return runOneSkydive(task, condition, rep, runDir);
 	}
 
@@ -508,6 +522,11 @@ if (agent === 'skydive' && skydiveProblem()) {
 
 if (agent === 'agy' && !agy) {
 	console.error('Needs the Antigravity CLI (`agy`), signed in (`agy login`): each run is a headless `agy -p` session.');
+	process.exit(2);
+}
+
+if (agent === 'opensky' && openskyProblem()) {
+	console.error(openskyProblem());
 	process.exit(2);
 }
 

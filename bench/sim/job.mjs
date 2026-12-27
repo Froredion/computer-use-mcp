@@ -11,6 +11,7 @@
 //   COMPUTER_USE_MCP_DETECTOR=model.onnx node bench/sim/job.mjs --label detector --reps 3
 //   node bench/sim/job.mjs --label screenshots --reps 3
 //   node bench/sim/job.mjs --agent skydive --label skydive --reps 3   (Skydive; see bench/real/skydive.mjs)
+//   node bench/sim/job.mjs --agent opensky --label opensky --reps 3 --model gpt-6.1-terra --plan chatgpt-pro   (Opensky; see bench/real/opensky.mjs)
 import {appendFileSync, mkdirSync, writeFileSync} from 'node:fs';
 import {spawn} from 'node:child_process';
 import {join, resolve} from 'node:path';
@@ -19,6 +20,7 @@ import {resolveClaude} from '../real/jobs.mjs';
 import {quitStudio, startGame, studioRunning} from '../fps/studio.mjs';
 import {writePlace} from './place.mjs';
 import {runSkydive, skydiveProblem} from '../real/skydive.mjs';
+import {openskyProblem, openskyVersion, runOpensky} from '../real/opensky.mjs';
 
 const root = resolve(fileURLToPath(new URL('../..', import.meta.url)));
 const arg = (name, fallback) => {
@@ -27,7 +29,7 @@ const arg = (name, fallback) => {
 };
 
 const reps = Number(arg('reps', '2'));
-const model = arg('model', 'claude-sonnet-5-5');
+const model = arg('model', process.argv.includes('opensky') ? 'gpt-6.1-terra' : 'claude-sonnet-5-5');
 const server = resolve(arg('server', join(root, 'dist', 'main.js')));
 const label = arg('label', 'run');
 const outDir = resolve(arg('out', join('/tmp', 'cu-sim-job')));
@@ -42,15 +44,19 @@ const train = process.argv.includes('--train');
 const trainPrompt = 'This game has no detector yet: first use train_detector to teach detect and walk_to the cardboard packages, the DROP-OFF counter and the people, wait for it to finish, then do the job with walk_to. ';
 const prompt = 'Roblox Studio is running a first-person play test (the mouse turns the camera; W/A/S/D walk). Cardboard packages are lying around the village. Pick up 3 of them (walk up to a package and press E when the "Pick up" prompt shows) and deliver them at the DROP-OFF counter (walk up to it and press E when "Drop off" shows). Wooden crates are not packages. Tell me "done" once all 3 are delivered. Only work in the play test: don\'t stop it, don\'t use Studio\'s menus or other windows.';
 
-// --agent skydive: the same job through Skydive (the ChatGPT app's live computer use), scored by the same game log
+// --agent skydive: the same job through Skydive (the ChatGPT app's live computer use), scored by the same game log;
+// --agent opensky: through Opensky, driven the same way (bench/real/opensky.mjs)
 const agent = arg('agent', 'claude');
-const problem = agent === 'skydive' ? skydiveProblem() : undefined;
+const screenAgent = agent === 'skydive' || agent === 'opensky';
+const problem = {skydive: skydiveProblem, opensky: openskyProblem}[agent]?.();
 if (problem) {
-	console.error(`Skydive can't run here: ${problem}`);
+	console.error(`${agent} can't run here: ${problem}`);
 	process.exit(2);
 }
 
-const claude = agent === 'skydive' ? {command: '', prefix: []} : resolveClaude();
+const plan = arg('plan');
+const appVersion = agent === 'opensky' ? openskyVersion() : undefined;
+const claude = screenAgent ? {command: '', prefix: []} : resolveClaude();
 if (!claude) {
 	console.error('Needs the Claude Code CLI (`claude`), signed in.');
 	process.exit(2);
@@ -66,9 +72,9 @@ async function runOne(rep) {
 	const runDir = join(outDir, `${label}-${rep}-${Date.now()}`);
 	mkdirSync(join(runDir, 'work'), {recursive: true});
 	const game = await startGame(join(runDir, 'sim.rbxlx'), {write: (p) => writePlace(p, {mode: 'play', seed})});
-	if (agent === 'skydive') {
+	if (screenAgent) {
 		const lastDelivered = () => Number(game.poll().findLast((r) => r.kind === 'deliver')?.delivered ?? 0);
-		const run = await runSkydive({prompt, check: () => lastDelivered() >= 3}, {timeoutS, evidence: join(runDir, 'pass.png')});
+		const run = await (agent === 'opensky' ? runOpensky : runSkydive)({prompt, check: () => lastDelivered() >= 3}, {timeoutS, evidence: join(runDir, 'pass.png')});
 		const st = await game.settled();
 		const pickups = game.poll().filter((r) => r.kind === 'pickup').length;
 		quitStudio();
@@ -76,6 +82,9 @@ async function runOne(rep) {
 		const record = {
 			label, rep, seed, agent, pass: delivered >= 3, delivered, pickups,
 			wall_s: Math.round(run.wallMs / 100) / 10, start_s: run.startMs === undefined ? undefined : Math.round(run.startMs / 100) / 10,
+			...(run.connectMs === undefined ? {} : {connect_s: Math.round(run.connectMs / 100) / 10}),
+			...(run.appError ? {app_error: run.appError} : {}), ...(run.frontApps ? {front_apps: run.frontApps} : {}),
+			...(agent === 'opensky' ? {model, ...(plan ? {plan} : {}), app_version: appVersion} : {}),
 			answer: run.answer.slice(0, 300), infra_error: run.infraError, timed_out: !run.pass && run.wallMs >= timeoutS * 1000, run_dir: runDir,
 		};
 		writeFileSync(join(runDir, 'events.jsonl'), run.events.map((e) => JSON.stringify(e)).join('\n'));

@@ -1,15 +1,15 @@
-// Helper for the bench's Skydive arm (macOS): reads Skydive's own windows and clicks its field.
-//   skydive-io windows            Skydive's on-screen windows: id x y w h (points)
+// Helper for the bench's Skydive and Opensky arms (macOS): reads the agent's own windows and clicks its field.
+//   skydive-io windows [OWNER]    the on-screen windows of OWNER (default Skydive): id x y w h (points)
 //   skydive-io ocr FILE.png       the text in an image, one line per piece (the bench captures each Skydive window alone)
 //   skydive-io click X Y          a left click at X,Y (points)
 import AppKit
 import Foundation
 import Vision
 
-func skydiveWindows() -> [(id: Int, rect: CGRect)] {
+func ownWindows(_ owner: String) -> [(id: Int, rect: CGRect)] {
 	let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
 	return list.compactMap { w in
-		guard (w[kCGWindowOwnerName as String] as? String) == "Skydive",
+		guard (w[kCGWindowOwnerName as String] as? String) == owner,
 			let id = w[kCGWindowNumber as String] as? Int,
 			let b = w[kCGWindowBounds as String] as? [String: CGFloat],
 			let r = CGRect(dictionaryRepresentation: b as CFDictionary), r.width > 4, r.height > 4 else { return nil }
@@ -74,7 +74,7 @@ func ocr(_ path: String) -> [String] {
 let args = CommandLine.arguments
 switch args.count > 1 ? args[1] : "" {
 case "windows":
-	for w in skydiveWindows() { print(w.id, Int(w.rect.minX), Int(w.rect.minY), Int(w.rect.width), Int(w.rect.height)) }
+	for w in ownWindows(args.count > 2 ? args[2] : "Skydive") { print(w.id, Int(w.rect.minX), Int(w.rect.minY), Int(w.rect.width), Int(w.rect.height)) }
 case "ocr":
 	for line in ocr(args[2]) { print(line) }
 case "click":
@@ -84,6 +84,6 @@ case "click":
 		usleep(40_000)
 	}
 default:
-	FileHandle.standardError.write("usage: skydive-io windows | ocr FILE | click X Y\n".data(using: .utf8)!)
+	FileHandle.standardError.write("usage: skydive-io windows [OWNER] | ocr FILE | click X Y\n".data(using: .utf8)!)
 	exit(2)
 }
