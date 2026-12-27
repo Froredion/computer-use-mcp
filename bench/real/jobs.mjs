@@ -4,7 +4,7 @@
 // run.mjs picks the set for the platform it runs on; the four jobs match one for one across systems.
 import {execFileSync} from 'node:child_process';
 import {
-	existsSync, readdirSync, readFileSync, rmSync,
+	existsSync, readdirSync, readFileSync, rmSync, writeFileSync,
 } from 'node:fs';
 import {homedir, tmpdir} from 'node:os';
 import {dirname, join} from 'node:path';
@@ -45,6 +45,38 @@ function discardTextEditDrafts() {
 		}
 	}
 }
+
+/** The sign-up form's confirmation code: a hash of what was entered, so a wrong field gives a wrong code. Same code in the page. */
+const codeSource = 'function confirmationCode(s) { let h = 7; for (const c of s) h = (h * 31 + c.charCodeAt(0)) % 1000003; return \'CU-\' + h.toString(36).toUpperCase(); }';
+// eslint-disable-next-line no-new-func
+export const confirmationCode = new Function(`${codeSource}; return confirmationCode;`)();
+export const signup = {name: 'Dana Reyes', email: 'dana@example.org', plan: 'Team'};
+
+const signupPage = `<!doctype html><meta charset="utf-8"><title>Sign up</title>
+<style>body{font:16px -apple-system,sans-serif;margin:40px;max-width:420px}label{display:block;margin:14px 0 4px}input,select{font-size:16px;width:100%}#agree{width:auto}button{margin-top:18px;font-size:16px}</style>
+<h1>Sign up</h1>
+<form id="f">
+<label for="name">Full name</label><input id="name" name="name">
+<label for="email">Email</label><input id="email" name="email" type="email">
+<label for="plan">Plan</label><select id="plan" name="plan"><option>Basic</option><option>Pro</option><option>Team</option></select>
+<label><input id="agree" type="checkbox"> I agree to the terms</label>
+<button type="submit">Create account</button>
+</form>
+<p id="out"></p>
+<script>${codeSource}
+document.getElementById('f').addEventListener('submit', (e) => {
+	e.preventDefault();
+	const v = (id) => document.getElementById(id).value.trim();
+	const out = document.getElementById('out');
+	if (!document.getElementById('agree').checked) { out.textContent = 'Please agree to the terms.'; return; }
+	out.textContent = 'Account created. Confirmation code: ' + confirmationCode(v('name') + '|' + v('email') + '|' + v('plan'));
+});
+</script>`;
+
+/** Appearance in System Settings: Auto when it switches by itself, else Dark or Light. */
+const appearance = () => (sh('defaults', ['read', '-g', 'AppleInterfaceStyleSwitchesAutomatically']) === '1'
+	? 'Auto'
+	: (sh('defaults', ['read', '-g', 'AppleInterfaceStyle']) === 'Dark' ? 'Dark' : 'Light'));
 
 export function macJobs({benchDir}) {
 	const macosVersion = sh('sw_vers', ['-productVersion']);
@@ -95,6 +127,40 @@ export function macJobs({benchDir}) {
 				...app('System Settings'),
 				prompt: `In System Settings, which is open, find this Mac's macOS version number (it's under General, then About) and tell me the number.${guard}`,
 				check: (answer) => answer.includes(macosVersion),
+			},
+			// Held out: jobs nothing in the server was tuned on, run only when asked for (--only H), to check
+			// a lead on T1-T4 isn't just fitting those four. Each uses only files the bench makes in ~/cu-bench
+			{
+				id: 'H1-finder-rename',
+				app: 'Finder',
+				heldOut: true,
+				// Finder always runs: open a window on the bench folder, and close only that one after
+				open() {
+					writeFileSync(join(benchDir, 'draft-report.txt'), 'Quarterly numbers, draft.\n');
+					sh('open', [benchDir]);
+				},
+				quit: () => sh('osascript', ['-e', 'tell application "Finder" to close (every window whose name is "cu-bench")']),
+				inUse: () => false,
+				prompt: `In Finder, a window showing the folder cu-bench is open. Rename the file draft-report.txt in it to final-report.txt.${guard}`,
+				check: () => existsSync(join(benchDir, 'final-report.txt')) && !existsSync(join(benchDir, 'draft-report.txt')),
+			},
+			{
+				id: 'H2-safari-form',
+				...app('Safari'),
+				heldOut: true,
+				open() {
+					writeFileSync(join(benchDir, 'signup.html'), signupPage);
+					sh('open', ['-a', 'Safari', join(benchDir, 'signup.html')]);
+				},
+				prompt: `In Safari, which is open on a sign-up form, fill it in: full name ${signup.name}, email ${signup.email}, plan ${signup.plan}, and agree to the terms. Then submit it and tell me the confirmation code the page shows.${guard}`,
+				check: (answer) => answer.includes(confirmationCode(`${signup.name}|${signup.email}|${signup.plan}`)),
+			},
+			{
+				id: 'H3-settings-appearance',
+				...app('System Settings'),
+				heldOut: true,
+				prompt: `In System Settings, which is open, find whether this Mac's Appearance is set to Light, Dark or Auto, and tell me which.${guard}`,
+				check: (answer) => new RegExp(`\\b${appearance()}\\b`, 'i').test(answer),
 			},
 		],
 	};

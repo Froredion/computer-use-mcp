@@ -1,3 +1,5 @@
+import {execFile} from 'node:child_process';
+import {promisify} from 'node:util';
 import {mouse, Point, Button} from '@nut-tree-fork/nut-js';
 import {helperCall, HelperError, pressMethod} from './perceptionHelper.js';
 import {
@@ -65,6 +67,9 @@ export async function focusApp(target: Target, space: ScreenSpace, waitSeconds =
 	const t0 = performance.now();
 	// An app just opened (open, then focus_app) has no window for a moment: wait for it rather than fail
 	const deadline = t0 + (waitSeconds * 1000);
+	// An app that is running with no window (its last one closed) won't grow one by waiting: on macOS it is
+	// brought to the front after a moment, so a shortcut (Command-N) can open one
+	const windowlessMs = 1000;
 	type Activated = {app: string; title: string; front: boolean; window?: Rect; dialog?: string; in_front?: string; in_front_elevated?: boolean};
 	let r: Activated;
 	for (;;) {
@@ -73,6 +78,15 @@ export async function focusApp(target: Target, space: ScreenSpace, waitSeconds =
 			r = await helperCall<Activated>('activate', {app: target.app, window: target.window});
 			break;
 		} catch (error) {
+			const windowless = process.platform === 'darwin' && !target.window && error instanceof HelperError && error.code === 'no_window';
+			if (windowless && performance.now() - t0 >= Math.min(windowlessMs, waitSeconds * 1000)) {
+				// eslint-disable-next-line no-await-in-loop
+				await promisify(execFile)('osascript', ['-e', `tell application ${JSON.stringify(target.app)} to activate`], {timeout: 5000});
+				return {
+					app: target.app, window: undefined, note: `${target.app} is in front but has no window open: a shortcut such as cmd+n opens one`, ms: ms(t0),
+				};
+			}
+
 			if (!isMissingTarget(error) || performance.now() >= deadline) {
 				throw error;
 			}
@@ -209,7 +223,10 @@ export async function clickText(
 		const hit = await helperCall<{ok: boolean; hit?: string}>('hittest', {
 			walk: r.tree.walk, i: target.node, x: cx, y: cy,
 		});
-		if (!hit.ok) {
+		// A text field showing its contents as a label on top (Safari's address field shows the page's URL
+		// over it): a click on the label focuses the field, as a person's would, so that isn't covered
+		const field = /^(ax)?(textfield|searchfield|combobox|textarea)$/i.test(target.role ?? '');
+		if (!hit.ok && !(field && /^statictext\b/i.test(hit.hit ?? ''))) {
 			const coveredBy = hit.hit ?? 'something else';
 			const pressable = pressTarget(r.tree.nodes, target.node);
 			if (!pressable || button !== 'left') {

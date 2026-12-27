@@ -113,6 +113,20 @@ describe('runCode', () => {
 		expect(r.steps[2]?.ms).toBeLessThan(2000);
 	});
 
+	it('takes options given as an object first, then more options', async () => {
+		const w = world(['Untitled']);
+		const r = await runCode('return await wait_for({any: ["Save", "Untitled"]}, {timeout: 2});', w.deps, {space});
+		expect(r.ok).toBe(true);
+		expect(w.calls).toEqual(['wait_for']);
+	});
+
+	it('saves with save_as(path) like any other action', async () => {
+		const w = world();
+		const r = await runCode('await type("hi"); await save_as("~/notes/a");', w.deps, {space});
+		expect(r.ok).toBe(true);
+		expect(w.calls).toEqual(['type hi', 'save_as ~/notes/a']);
+	});
+
 	it('branches and loops in plain JavaScript', async () => {
 		const w = world(['Next']);
 		const r = await runCode(`

@@ -76,6 +76,7 @@ export const scriptActions = [
 	'try',
 	'detect',
 	'walk_to',
+	'save_as',
 ] as const;
 
 /** Steps that hold other steps. */
@@ -133,7 +134,7 @@ export const scriptStepSchema = z.strictObject({
 	gone: z.boolean().optional().describe('For wait_for and assert with text: the text must be absent'),
 	change: z.object({region: z.array(z.number()).length(4).optional()}).strict().optional().describe('For wait_for'),
 	pixel: pixelCheckSchema.optional().describe('For assert and if: the colour at coordinate must match'),
-	any: z.array(z.string().min(1)).min(2).max(10).optional().describe('For wait_for: wait until any of these texts appears; the result names which'),
+	any: z.array(z.string().min(1)).min(1).max(10).optional().describe('For wait_for: wait until any of these texts appears; the result names which'),
 	patient: z.boolean().optional().describe('For wait_for: wait the full timeout even once the screen stops changing'),
 	retry: z.number().int().min(1).max(maxRetries).optional().describe('Try this step again up to this many times if it fails'),
 	until: conditionSchema.optional().describe('For repeat: stop once this holds (checked before each pass)'),
@@ -193,6 +194,7 @@ const required: Partial<Record<ScriptAction, ('text' | 'coordinate' | 'duration'
 	clipboard_set: ['text'],
 	paste: ['text'],
 	app_script: ['text'],
+	save_as: ['text'],
 };
 
 export type ValidatedScript = {
@@ -520,6 +522,7 @@ const outputs: Partial<Record<ScriptAction, {summary(r: Record<string, unknown>)
 			...(r.distance === undefined ? {} : {distance: r.distance}), ...(isObject(r.pressed) ? {pressed: r.pressed} : {}),
 		}),
 	},
+	save_as: {summary: (r) => ({saved: r.saved, ...(r.note ? {note: r.note} : {})})},
 	detect: {
 		summary: (r) => ({
 			objects: ((r.objects as {class: string; centre: number[]; distance?: number}[] | undefined) ?? []).slice(0, 8)

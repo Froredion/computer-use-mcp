@@ -209,6 +209,34 @@ function readCodex(events) {
 	};
 }
 
+/**
+ * Splits a CLI run's wall time on the clock Skydive's is read on: boot (start until the session is up: the CLI's
+ * first event), work (from there until the last tool call came back) and answer (writing the reply and exiting).
+ * Skydive's clock starts after its session is up and stops when its answer shows, so its time is all work.
+ */
+function splitClock(out, arrivals, wallMs) {
+	const lines = out.split('\n').filter(Boolean);
+	let lastTool;
+	for (const [i, l] of lines.entries()) {
+		let e;
+		try {
+			e = JSON.parse(l);
+		} catch {
+			continue;
+		}
+
+		// Claude: a tool result comes back as a user message; Codex: an item.completed for an MCP call
+		if ((e.type === 'user' && JSON.stringify(e.message?.content ?? '').includes('tool_result')) || (e.type === 'item.completed' && e.item?.type === 'mcp_tool_call')) {
+			lastTool = arrivals[i];
+		}
+	}
+
+	const boot = arrivals[0] ?? wallMs;
+	const end = lastTool ?? boot;
+	const s = (ms) => Math.round(ms / 100) / 10;
+	return {boot_s: s(boot), work_s: s(Math.max(0, end - boot)), answer_s: s(Math.max(0, wallMs - end))};
+}
+
 /** A Skydive run: no tool calls to count, only the time from Return to the checker passing (see skydive.mjs). */
 async function runOneSkydive(task, condition, rep, runDir) {
 	const {pass, wallMs, startMs, answer, events, infraError} = await runSkydive(task, {evidence: join(runDir, 'pass.png')});
@@ -220,6 +248,10 @@ async function runOneSkydive(task, condition, rep, runDir) {
 		pass,
 		wall_s: Math.round(wallMs / 100) / 10,
 		...(startMs === undefined ? {} : {start_s: Math.round(startMs / 100) / 10}),
+		// Skydive's clock already runs from Return to its answer on screen: all of it is work
+		boot_s: startMs === undefined ? undefined : Math.round(startMs / 100) / 10,
+		work_s: Math.round(wallMs / 100) / 10,
+		answer_s: 0,
 		tool_calls: 0,
 		screenshots: 0,
 		agent,
@@ -294,6 +326,7 @@ async function runOne(task, condition, rep, memoryDir) {
 		}
 	});
 	const {answer, toolUses, turns, cost, tokens} = agent === 'codex' ? readCodex(events) : readClaude(events);
+	const clock = splitClock(out, arrivals, wallMs);
 	let pass = false;
 	try {
 		// A right answer with no working tool call means the model skipped the app (4821 × 37 it can do itself)
@@ -314,6 +347,7 @@ async function runOne(task, condition, rep, memoryDir) {
 		rep,
 		pass,
 		wall_s: Math.round(wallMs / 100) / 10,
+		...clock,
 		tool_calls: toolUses.length,
 		screenshots: toolUses.filter((u) => u.input?.action === 'get_screenshot').length,
 		actions: toolUses.map((u) => u.input?.action ?? u.name).join(','),
@@ -359,7 +393,8 @@ if (agent === 'codex' && !codex) {
 }
 
 // Never quit an app someone is using: the bench opens and quits these itself, so none may be running yet
-const selectedTasks = tasks.filter((t) => !only || only.some((o) => t.id.startsWith(o)));
+// Held-out jobs (H…) run only when --only names them, so a default run stays comparable with earlier ones
+const selectedTasks = tasks.filter((t) => (only ? only.some((o) => t.id.startsWith(o)) : !t.heldOut));
 if (selectedTasks.length === 0) {
 	console.error(`No task matches --only ${only?.join(',')}; the tasks are ${tasks.map((t) => t.id).join(', ')}`);
 	process.exit(2);
@@ -403,7 +438,9 @@ const summary = (all) => {
 	const skipped = all.length - rs.length;
 	const avg = (f) => rs.reduce((s, r) => s + (f(r) ?? 0), 0) / (rs.length || 1);
 	const price = agent === 'codex' ? `${Math.round(avg((r) => r.tokens) / 1000)}k tokens` : `$${avg((r) => r.cost_usd).toFixed(3)}`;
-	return `${`${rs.filter((r) => r.pass).length}/${rs.length}`.padStart(5)}  ${avg((r) => r.wall_s).toFixed(1).padStart(6)} s  ${avg((r) => r.tool_calls).toFixed(1).padStart(5)} calls  ${avg((r) => r.screenshots).toFixed(1).padStart(4)} shots  ${price}${skipped ? `  (${skipped} skipped: model at capacity)` : ''}`;
+	// Work: the same clock for every agent (see splitClock); boot and answer are each side's own overhead
+	const work = rs.some((r) => r.work_s !== undefined) ? `  work ${avg((r) => r.work_s).toFixed(1).padStart(5)} s (boot ${avg((r) => r.boot_s).toFixed(1)}, answer ${avg((r) => r.answer_s).toFixed(1)})` : '';
+	return `${`${rs.filter((r) => r.pass).length}/${rs.length}`.padStart(5)}  ${avg((r) => r.wall_s).toFixed(1).padStart(6)} s${work}  ${avg((r) => r.tool_calls).toFixed(1).padStart(5)} calls  ${avg((r) => r.screenshots).toFixed(1).padStart(4)} shots  ${price}${skipped ? `  (${skipped} skipped: model at capacity)` : ''}`;
 };
 
 for (const task of [...new Set(records.map((r) => r.task))]) {

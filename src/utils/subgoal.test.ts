@@ -9,7 +9,7 @@ import {
 const form = JSON.parse(readFileSync(new URL('fixtures/safari-vendor-form.json', import.meta.url), 'utf8')) as {nodes: AxNode[]};
 
 /** A fake browser: clicks, typing and keys change the tree the way the form would. */
-function fakeApp(opts: {ignoreTyping?: string} = {}) {
+function fakeApp(opts: {ignoreTyping?: string; dropFirstKey?: string} = {}) {
 	const nodes = structuredClone(form.nodes);
 	let focused: AxNode | undefined;
 	const log: string[] = [];
@@ -44,7 +44,9 @@ function fakeApp(opts: {ignoreTyping?: string} = {}) {
 		async type(text) {
 			log.push(`type ${text}`);
 			if (focused && focused.title !== opts.ignoreTyping) {
-				focused.value = text;
+				// A keystroke lost the first time this field is typed into (a page field still taking focus)
+				const drop = focused.title === opts.dropFirstKey && !log.slice(0, -1).some((l) => l === `type ${text}`);
+				focused.value = drop ? text.slice(0, 1) + text.slice(2) : text;
 			}
 		},
 		async sleep(ms) {
@@ -126,6 +128,13 @@ describe('runSubgoals', () => {
 		expect(r.ok).toBe(false);
 		expect(r.done).toHaveLength(1);
 		expect(r.escalated).toMatchObject({index: 1, reason: 'not_verified'});
+	});
+
+	it('types a field again when a keystroke was lost, then verifies it', async () => {
+		const app = fakeApp({dropFirstKey: 'Legal name'});
+		const r = await runSubgoals(vendor, app.deps);
+		expect(r.ok).toBe(true);
+		expect(app.log.filter((l) => l === 'type Lumen Cloud GmbH')).toHaveLength(2);
 	});
 
 	it('won\'t press a risky button unless allowed', async () => {

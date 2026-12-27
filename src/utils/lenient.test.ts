@@ -20,6 +20,11 @@ describe('lenient', () => {
 		expect(lenient({action: 'app_script', code: 'tell app "X" to activate'})).toEqual({action: 'app_script', text: 'tell app "X" to activate'});
 	});
 
+	it('takes wait_for any of one text as that text', () => {
+		expect(lenient({action: 'wait_for', any: ['Untitled'], timeout: 5})).toEqual({action: 'wait_for', text: 'Untitled', timeout: 5});
+		expect(lenient({action: 'wait_for', any: ['A', 'B']})).toEqual({action: 'wait_for', any: ['A', 'B']});
+	});
+
 	it('rewrites nested steps and sequence tracks', () => {
 		expect(lenient([{action: 'if', then: [{action: 'key', press: 'esc'}]}])).toEqual([{action: 'if', then: [{action: 'key', text: 'esc'}]}]);
 		expect(lenient({tracks: [[{action: 'key', key: 'cmd+a'}, {action: 'wait', duration: 1200}]]})).toEqual({tracks: [[{action: 'key', text: 'cmd+a'}, {action: 'wait', duration: 1.2}]]});

@@ -65,6 +65,7 @@ export const positionalFields: Record<Exclude<ScriptAction, 'if' | 'repeat' | 't
 	assert: ['text'],
 	detect: [],
 	walk_to: ['text'],
+	save_as: ['text'],
 };
 
 const isObject = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null;
@@ -137,6 +138,12 @@ for (const [name, fields] of Object.entries(__fields)) {
 		const step = {};
 		if (args.length > 0 && __plain(args[args.length - 1])) {
 			Object.assign(step, args.pop());
+		}
+		// wait_for({any: [...]}, {timeout: 5}): no positional field takes a plain object, so any is options too
+		for (let i = args.length - 1; i >= 0; i--) {
+			if (__plain(args[i])) {
+				Object.assign(step, args.splice(i, 1)[0], {...step});
+			}
 		}
 		// left_click(313, 184) means left_click([313, 184])
 		if (fields[0] === 'coordinate' && typeof args[0] === 'number' && typeof args[1] === 'number') {

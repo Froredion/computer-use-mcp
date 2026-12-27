@@ -1,4 +1,4 @@
-import {existsSync, readdirSync} from 'node:fs';
+import {existsSync, readdirSync, watch} from 'node:fs';
 import {homedir} from 'node:os';
 import {
 	basename, dirname, isAbsolute, join,
@@ -178,7 +178,7 @@ const actionDescription = `The action:
 * ui_tree: text outline of the frontmost window (or app/window): role, label, value, state, centre and size. A few KB, no image
 * find: locate text (role, app, window optional) in the Accessibility tree, then by OCR; matches best first with source "ax"/"ocr", centre, box
 * click_text: find, then click the best match (button, index, offset [dx, dy] to click beside it). A covered button/link/checkbox is pressed through Accessibility instead. Errors listing candidates on a tie unless index is given
-* wait_for: poll locally until text appears (gone: true: disappears), or change: {region?} sees pixels change, up to timeout s. Waiting for text gives up early once the screen has been still for 1.5 s without it (patient: true waits the full timeout)
+* wait_for: poll locally until text appears (gone: true: disappears), or change: {region?} sees pixels change, up to timeout s. Waiting for text gives up early once the screen has been still for 1.5 s without it (patient: true waits the full timeout). As a single call, once the text is found it also returns the window's ui_tree outline, so no separate look is needed
 * pixel: colour at coordinate as "#rrggbb"
 * focus_app: bring app (window optional) to the front with keyboard focus, waiting up to timeout s (default 5) for one still starting; do it before typing into an app that may not be in front. As a single call it also returns the window's ui_tree outline, so no separate look is needed
 * open (text: a URL, file or folder path, or an app's name; app: open it with that app): faster than clicking through the Dock, Start menu or Spotlight. Follow with wait_for
@@ -186,7 +186,7 @@ const actionDescription = `The action:
 * clipboard_get, clipboard_set (text)
 * app_script (text: the script; language: applescript, jxa or powershell, default for the platform): run it and return its output (unless the server turns it off)
 * run_script: a whole job in one call (${{steps: 'see script', code: 'see code: the job as JavaScript', both: 'see script, or code to write it as JavaScript'}[scriptForm()]}). run_sequence: timed, simultaneous input (see sequence)
-* save_as (text: the file's path, e.g. "~/Documents/report" or "/Users/me/notes/todo.txt"; app optional): save the frontmost document there in one call (macOS): opens the save sheet (Command-S, or Command-Shift-S for a document saved before), goes to the folder, sets the name, presses Save and checks the file is on disk. Won't replace an existing file. Use it instead of driving a save sheet step by step
+* save_as (text: the file's path, e.g. "~/Documents/report" or "/Users/me/notes/todo.txt"; app optional): save the frontmost document there in one call (macOS): opens the save sheet (Command-S, or Command-Shift-S for a document saved before), goes to the folder, sets the name, presses Save and checks the file is on disk. Won't replace an existing file. Use it instead of driving a save sheet step by step; in run_script it's a step too, so typing a document and saving it is one call
 * run_subgoal (subgoals: [{target, value?}], app optional): fill and press labelled controls by their labels, without coordinates or screenshots: a text field gets value typed, a dropdown or radio group gets the option named value, a checkbox gets true/false, a button or link (no value) is pressed. Each control is read back to check it. Stops at the first one it isn't sure of (no match, two matches, risky button like Delete/Send/Pay unless risky_ok, value didn't stick) and returns the candidates and the window's outline, so you can do that step yourself and carry on. text: wait for this text after the last subgoal
 ui_tree, find, click_text, wait_for, pixel and focus_app work on macOS and Windows.${detectorOn()
 	? `
@@ -213,7 +213,7 @@ Any step may have optional: true (carry on if it fails), retry: N (try again up 
 Checked before anything runs (max 200 steps counting nested ones, 120 s). Stops at the first failing step that isn't optional and returns failed_step (failed_at: the path inside blocks, e.g. "3.then.1"), error and the window's ui_tree (on_fail_screenshot: true adds a small screenshot). On success: each step's time, plus what find, pixel and ui_tree steps returned. End with a wait_for or assert that proves the job worked.
 Example: [{"action": "key", "text": "cmd+l"}, {"action": "type", "text": "info.cern.ch\\n"}, {"action": "click_text", "text": "Browse the first website", "role": "link", "timeout": 15}, {"action": "wait_for", "text": "World Wide Web"}]`;
 
-const codeDescription = `For run_script${scriptForm() === 'code' ? ': the job as JavaScript, run locally in about a second for a typical job, where a call per step costs seconds each. Use it for any job whose steps you can predict; single actions are for looking around and recovering. End with a wait_for or assert that proves the job worked.' : ', instead of script: the job as JavaScript, when it branches, loops or works with what it reads.'} Each action is an async function taking its main field(s), then an options object with any other field: key(text), type(text), key_down/key_up(text), hold_key(text, duration), left_click/right_click/double_click/triple_click/mouse_move/pixel(coordinate?), mouse_move_relative(offset), left_click_drag(coordinate, {start_coordinate}), scroll(coordinate, "down:600"), wait(seconds), find/click_text/wait_for(text, {role, app, window, timeout…}), wait_for({any: ["A", "B"]}), assert(text, {gone}) or assert({pixel: {coordinate, color}}), focus_app(app), open(target), paste(text), clipboard_get(), clipboard_set(text), app_script(text, {language}), ui_tree(), get_cursor_position(), sequence(tracks), detect(), walk_to(text, {press}); act({action, ...}) runs any. Every option works as on a step (timeout, retry, optional, note).
+const codeDescription = `For run_script${scriptForm() === 'code' ? ': the job as JavaScript, run locally in about a second for a typical job, where a call per step costs seconds each. Use it for any job whose steps you can predict; single actions are for looking around and recovering. End with a wait_for or assert that proves the job worked.' : ', instead of script: the job as JavaScript, when it branches, loops or works with what it reads.'} Each action is an async function taking its main field(s), then an options object with any other field: key(text), type(text), key_down/key_up(text), hold_key(text, duration), left_click/right_click/double_click/triple_click/mouse_move/pixel(coordinate?), mouse_move_relative(offset), left_click_drag(coordinate, {start_coordinate}), scroll(coordinate, "down:600"), wait(seconds), find/click_text/wait_for(text, {role, app, window, timeout…}), wait_for({any: ["A", "B"]}), assert(text, {gone}) or assert({pixel: {coordinate, color}}), focus_app(app), open(target), paste(text), clipboard_get(), clipboard_set(text), app_script(text, {language}), ui_tree(), get_cursor_position(), sequence(tracks), detect(), walk_to(text, {press}), save_as(path) (macOS: saves the frontmost document there and checks it's on disk; returns {saved}); act({action, ...}) runs any. Every option works as on a step (timeout, retry, optional, note).
 They return: find an array of matches ({text, role, center, ...}), click_text the match clicked, pixel "#rrggbb", get_cursor_position [x, y], clipboard_get and app_script their text, ui_tree the outline as text, detect the objects; others their result. A failed action throws (catch it to carry on); log(...) adds a line to the result's logs, and what the code returns comes back as return_value. Use if, for/while and try/catch for control flow; there is no require, timers or eval.
 Top-level await and return work. Checked for syntax before anything runs, max ${maxCodeCalls} actions and 120 s. An error not caught stops it like a failed step: failed_step (which call, from 0), error (a code error gives its line) and the window's ui_tree.
 Example: const hits = await find("Accept cookies", {role: "button"}); if (hits.length) await left_click(hits[0].center); for (let i = 0; i < 8 && !(await find("Privacy & Security")).length; i++) await scroll([700, 500], "down:600"); await click_text("Privacy & Security"); await wait_for("Location Services");`;
@@ -221,7 +221,7 @@ Example: const hits = await find("Accept cookies", {role: "button"}); if (hits.l
 const toolDescription = `Control this computer's mouse, keyboard and screen. Coordinates are screenshot pixels (the size get_screenshot returns).
 * Find and check things as text: ui_tree, find, click_text, wait_for and pixel answer in milliseconds without an image. Take a screenshot to see layout or images, or when they find nothing.
 ${changesOn() ? '* Actions that change the screen return changes: what appeared, went away or changed value in the window, so you often don\'t need to look again.\n' : ''}* Do a whole job in one run_script; each call costs you seconds of round trip, a script's steps take milliseconds.
-* Prefer keyboard shortcuts to clicking. focus_app before typing into an app that may not be in front.
+* Prefer the keyboard to clicking: shortcuts, and typing into apps that take it (a calculator takes "4821*37="). To press a labelled button use click_text with its label, not coordinates copied from ui_tree. focus_app before typing into an app that may not be in front.
 * On macOS a click on a window that isn't in front may only bring it forward: if a click seems to do nothing, check and click again.
 * Screenshots mark the cursor with a red crosshair; if a click missed, correct by the whole distance to the target, not in small steps.
 * For people watching or recording, and only when asked: show: true draws an agent cursor, clicks, keys and step captions on screen; for a demo also give goal, a note per step and pace_ms: ${demoPaceMs}.`;
@@ -308,7 +308,7 @@ export function registerComputer(server: McpServer, memory = new MemoryStore(), 
 				index: z.number().int().min(0).optional().describe('For click_text: which match to click (0 = first)'),
 				button: z.enum(['left', 'right', 'middle', 'double']).optional().describe('For click_text (default left)'),
 				gone: z.boolean().optional().describe('For wait_for and assert: the text must be absent'),
-				any: z.array(z.string().min(1)).min(2).max(10).optional().describe('For wait_for: wait for whichever of these texts appears first; the result names it'),
+				any: z.array(z.string().min(1)).min(1).max(10).optional().describe('For wait_for: wait for whichever of these texts appears first; the result names it'),
 				quality: z.number().int().min(1).max(100).optional().describe(`For get_screenshot: JPEG quality, default ${defaultScreenshotQuality}; 100 sends a lossless PNG, for reading small or faint text`),
 				patient: z.boolean().optional().describe('For wait_for: wait the full timeout even after the screen stops changing (by default it gives up once the screen has been still for 1.5 s without the text)'),
 				change: z.object({
@@ -449,7 +449,10 @@ export function registerComputer(server: McpServer, memory = new MemoryStore(), 
 			const watched = changeActions.has(a.action) ? await snapshot() : undefined;
 			let result = await withChanges(await trace.around(a, 'call', async () => performAction(a, space, show), (r) => r.structuredContent), watched, space);
 			// Focusing an app is nearly always followed by a look at it: send the outline now, saving that turn
-			if (a.action === 'focus_app' && !result.isError) {
+			// So is text that was waited for (a page or pane that just opened): bench/real's Settings and Safari runs
+			// each spent a turn on ui_tree right after a wait_for found what it waited for
+			const found = a.action === 'wait_for' && !a.gone && !a.change && (result.structuredContent as {met?: string} | undefined)?.met === 'found';
+			if ((a.action === 'focus_app' || found) && !result.isError) {
 				result = await withOutline(result, {app: a.app, window: a.window}, space);
 			}
 
@@ -1327,13 +1330,14 @@ async function saveAs(a: ActionArgs, space: ScreenSpace, show: Presenter, {goal,
 	const elapsed = performance.now();
 	// One try: the sheet (opened with these keys), its folder, the name, Save. Returns the saved path, or a
 	// result to hand back as the failure
-	const attempt = async (openSheet: string): Promise<{path: string} | {fail: CallToolResult}> => {
+	const attempt = async (openSheet: string): Promise<{path: string} | {movedAway: true} | {fail: CallToolResult}> => {
 		const code = [
 			a.app ? `await focus_app(${js(a.app)});` : '',
 			openSheet,
-			'await wait(0.8);',
+			// The sheet slides in, then the Go to Folder field: a moment for each to take keys
+			'await wait(0.4);',
 			'await key("cmd+shift+g");',
-			'await wait(0.8);',
+			'await wait(0.5);',
 			`await type(${js(`${folder}\n`)});`,
 			// (its folder pop-up button, not OCR, which could read the path still being typed)
 			`await wait_for(${js(basename(folder))}, {role: "popupbutton", timeout: 5, patient: true});`,
@@ -1349,17 +1353,33 @@ async function saveAs(a: ActionArgs, space: ScreenSpace, show: Presenter, {goal,
 			return {fail: jsonResult({...named, ok: false, error: `Couldn't set the name to ${name} in the save sheet`})};
 		}
 
-		await runCodeJob('await key("Return");', space, show, {goal, pace});
-		// The proof is the file on disk (not the sheet closing: reading the screen while an app writes can
-		// stall). It can land a moment after Save
-		for (let i = 0; i < 40; i++) {
-			const saved = already();
-			if (saved.length > 0) {
-				return {path: join(folder, saved[0]!)};
+		// Watched from before Save: a file the app moves away again within a fraction of a second (TextEdit's
+		// iCloud draft rename) can come and go between two looks at the folder
+		let appeared = false;
+		const watcher = watch(folder, (_event, file) => {
+			if (file && (file === name || file.startsWith(`${name}.`))) {
+				appeared = true;
 			}
+		});
+		try {
+			await runCodeJob('await key("Return");', space, show, {goal, pace});
+			// The proof is the file on disk (not the sheet closing: reading the screen while an app writes can
+			// stall). It can land a moment after Save
+			for (let i = 0; i < 40; i++) {
+				const saved = already();
+				if (saved.length > 0) {
+					return {path: join(folder, saved[0]!)};
+				}
 
-			// eslint-disable-next-line no-await-in-loop
-			await sleep(200);
+				if (appeared) {
+					return {movedAway: true};
+				}
+
+				// eslint-disable-next-line no-await-in-loop
+				await sleep(200);
+			}
+		} finally {
+			watcher.close();
 		}
 
 		return {
@@ -1371,10 +1391,11 @@ async function saveAs(a: ActionArgs, space: ScreenSpace, show: Presenter, {goal,
 		};
 	};
 
-	// It must still be there a second later: TextEdit renames a new document's iCloud draft after its first
+	// It must still be there a moment later: TextEdit renames a new document's iCloud draft after its first
 	// line a few seconds after it's made, and a save in that window is moved back to iCloud ~0.1 s later
+	// (measured ~0.12 s after the save with a 10 ms folder watch; 0.4 s covers it)
 	const stays = async (path: string) => {
-		await sleep(1000);
+		await sleep(400);
 		return existsSync(path);
 	};
 
@@ -1385,7 +1406,7 @@ async function saveAs(a: ActionArgs, space: ScreenSpace, show: Presenter, {goal,
 		return first.fail;
 	}
 
-	if (await stays(first.path)) {
+	if ('path' in first && await stays(first.path)) {
 		return jsonResult({saved: first.path, elapsed_ms: Math.round(performance.now() - elapsed)});
 	}
 
@@ -1394,7 +1415,7 @@ async function saveAs(a: ActionArgs, space: ScreenSpace, show: Presenter, {goal,
 		return second.fail;
 	}
 
-	if (await stays(second.path)) {
+	if ('path' in second && await stays(second.path)) {
 		return jsonResult({saved: second.path, elapsed_ms: Math.round(performance.now() - elapsed), note: 'saved twice: the app moved the first save away (TextEdit renaming its iCloud draft)'});
 	}
 
@@ -1557,6 +1578,15 @@ function scriptDeps(space: ScreenSpace, show: Presenter, {goal, pace, traced}: {
 
 			if (step.action === 'assert') {
 				throw new Error('assert is run by the script runner');
+			}
+
+			if (step.action === 'save_as') {
+				const saved = (await saveAs(step as ActionArgs, space, show, {goal, pace})).structuredContent as {ok?: boolean; error?: string; failed_action?: string} | undefined;
+				if (saved?.ok === false) {
+					throw new Error(`save_as ${step.text ?? ''}: ${saved.error ?? `stopped at ${saved.failed_action ?? 'a step'}`}`);
+				}
+
+				return saved;
 			}
 
 			const result = traced === undefined

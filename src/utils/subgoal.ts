@@ -311,29 +311,37 @@ export async function runSubgoals(subgoals: Subgoal[], deps: SubgoalDeps): Promi
 		}
 
 		const already = shows(best.node, kind, value);
-		if (already !== true || kind === 'press') {
-			// eslint-disable-next-line no-await-in-loop
-			await act(kind, best.node, subgoal, deps, selectAll);
-		}
-
-		// Read it back: the same control (same role and label) should now show the value
+		// A text field that reads back wrong is typed once more: a keystroke can be lost while a web page's
+		// field is still taking focus ("Dna Reyes" for "Dana Reyes", bench/real H2)
 		let verified: boolean | undefined = kind === 'press' ? undefined : already === true;
-		const deadline = deps.now() + verifyMs;
-		for (;;) {
-			// eslint-disable-next-line no-await-in-loop
-			nodes = await deps.tree();
-			if (kind === 'press' || verified) {
-				break;
+		for (let attempt = 0; attempt < (kind === 'text' ? 2 : 1) && verified !== true; attempt++) {
+			if (already !== true || kind === 'press') {
+				// eslint-disable-next-line no-await-in-loop
+				await act(kind, best.node, subgoal, deps, selectAll);
 			}
 
-			const again = candidates(nodes).find((c) => c.node.role === best.node.role && norm(c.label) === norm(best.label));
-			verified = shows(again?.node, kind, value);
-			if (verified !== false || deps.now() >= deadline) {
-				break;
+			// Read it back: the same control (same role and label) should now show the value
+			const deadline = deps.now() + verifyMs;
+			for (;;) {
+				// eslint-disable-next-line no-await-in-loop
+				nodes = await deps.tree();
+				if (kind === 'press' || verified) {
+					break;
+				}
+
+				const again = candidates(nodes).find((c) => c.node.role === best.node.role && norm(c.label) === norm(best.label));
+				verified = shows(again?.node, kind, value);
+				if (verified !== false || deps.now() >= deadline) {
+					break;
+				}
+
+				// eslint-disable-next-line no-await-in-loop
+				await deps.sleep(100);
 			}
 
-			// eslint-disable-next-line no-await-in-loop
-			await deps.sleep(100);
+			if (kind === 'press' || verified !== false) {
+				break;
+			}
 		}
 
 		if (verified === false) {
@@ -354,6 +362,8 @@ async function act(kind: Kind, node: AxNode, subgoal: Subgoal, deps: SubgoalDeps
 	switch (kind) {
 		case 'text': {
 			await deps.click(node, subgoal);
+			// A moment for the field to take focus before keys go to it
+			await deps.sleep(50);
 			await deps.key(selectAll, subgoal);
 			const text = String(value ?? '');
 			await (text ? deps.type(text, subgoal) : deps.key('Delete', subgoal));

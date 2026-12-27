@@ -4,8 +4,16 @@ import {
 } from './jobs.mjs';
 
 describe('real-screen bench jobs', () => {
+	it('checks the held-out sign-up form by the code its inputs give', async () => {
+		const {macJobs: mac, confirmationCode, signup} = await import('./jobs.mjs');
+		const form = mac({benchDir: '/x'}).tasks.find((t) => t.id === 'H2-safari-form');
+		expect(form.check(`The code is ${confirmationCode(`${signup.name}|${signup.email}|${signup.plan}`)}.`)).toBe(true);
+		expect(form.check(`The code is ${confirmationCode(`${signup.name}|${signup.email}|Pro`)}.`)).toBe(false);
+	});
+
 	it('has the same four jobs on macOS and Windows', () => {
-		const ids = (jobs) => jobs.tasks.map((t) => t.id.split('-')[0]);
+		// The held-out jobs (macOS only) aren't part of the matched set
+		const ids = (jobs) => jobs.tasks.filter((t) => !t.heldOut).map((t) => t.id.split('-')[0]);
 		// Building the sets runs no command that matters off their OS: version reads come back empty
 		expect(ids(macJobs({benchDir: '/x'}))).toEqual(['T1', 'T2', 'T3', 'T4']);
 		const win = windowsJobs({benchDir: 'C:\\Users\\Player1\\cu-bench'});

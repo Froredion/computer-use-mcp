@@ -2,7 +2,7 @@
  * Argument shapes models reach for that mean something unambiguous, rewritten to ours before
  * validation, so a guess costs nothing instead of a round trip on an error. Taken from bench
  * transcripts (bench/real, GPT-6.1 Terra and Claude): key("cmd","n"), {press: "cmd+a"},
- * {modifiers: ["cmd"]}, wait(500) meant as milliseconds, app_script with its script in code.
+ * {modifiers: ["cmd"]}, wait(500) meant as milliseconds, app_script with its script in code, wait_for any of one text.
  */
 
 const keyActions = new Set(['key', 'key_down', 'key_up', 'hold_key']);
@@ -62,6 +62,12 @@ function lenientOne(step: Record<string, unknown>): Record<string, unknown> {
 				break;
 			}
 		}
+	}
+
+	// wait_for any: ["A"] is wait_for "A"
+	if (action === 'wait_for' && s.text === undefined && Array.isArray(s.any) && s.any.length === 1 && typeof s.any[0] === 'string') {
+		s.text = s.any[0];
+		delete s.any;
 	}
 
 	// Nested steps: if/repeat/try blocks and sequence tracks
