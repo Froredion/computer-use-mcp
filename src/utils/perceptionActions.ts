@@ -319,6 +319,10 @@ const giveUpAfterMs = 2000;
 const windowlessGiveUpMs = 4000;
 
 /** Tracks how long the screen has looked the same, one grey thumbnail per check(). */
+const insetRect = (r: Rect, d: number): Rect => ({
+	x: r.x + d, y: r.y + d, w: r.w - (2 * d), h: r.h - (2 * d),
+});
+
 function stillWatch(space: ScreenSpace, now: () => number = () => performance.now()) {
 	const screen = screenRect(space);
 	let last: Uint8Array | undefined;
@@ -326,7 +330,8 @@ function stillWatch(space: ScreenSpace, now: () => number = () => performance.no
 	return {
 		/** WINDOW, when known, is the one being searched: only it is watched, so music playing or a video in another window doesn't count as change. */
 		async check(window?: Rect): Promise<number> {
-			const rect = (window && intersect(window, screen)) ?? screen;
+			// Inset: a Windows 11 window's rectangle includes invisible resize borders, which show what's behind it
+			const rect = (window && intersect(insetRect(window, Math.min(8, window.w / 4, window.h / 4)), screen)) ?? screen;
 			try {
 				const t = await helperCall<Thumb>('thumb', {...rect, maxw: thumbWidth(rect.w)});
 				const cur = Buffer.from(t.gray, 'base64');
