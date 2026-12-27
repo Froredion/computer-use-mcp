@@ -303,6 +303,32 @@ describe('walkTo', () => {
 		expect(w.distanceTo('package')).toBeLessThan(7);
 	});
 
+	it('doesn\'t walk far after something seen in only a frame or two (it may not be one)', async () => {
+		const w = new World();
+		w.objects.push({
+			cls: 'counter', x: 4, z: 156, h: 4, w: 6,
+		});
+		const deps = w.deps();
+		const {look} = deps;
+		let n = 0;
+		deps.look = async () => {
+			n++;
+			if (n > 2 && w.distanceTo('counter') > 100) {
+				w.advance(w.frameMs);
+				return [];
+			}
+
+			return look();
+		};
+
+		const r = await walkTo(deps, {
+			cls: 'counter', view: w.view, stopAt: 5, timeoutMs: 40_000,
+		});
+		expect(r.ok).toBe(false);
+		// About 2.5 s of walking on at 16 units a second, twice at most: well short of 156
+		expect(w.distanceTo('counter')).toBeGreaterThan(80);
+	});
+
 	it('turns to find a close target that went out of view to a side', async () => {
 		const w = new World();
 		w.objects.push({

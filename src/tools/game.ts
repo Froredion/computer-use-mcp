@@ -254,6 +254,8 @@ async function walk(args: GameArgs, ctx: GameContext): Promise<CallToolResult> {
 				times: presses,
 				[`${text}_gone`]: !still,
 				...(appeared.length > 0 ? {new_text: appeared.slice(0, 6)} : {}),
+				// Said outright: runs took a screenshot to check a press that had worked (the game's message OCR'd as "Delivereo")
+				...(!still || appeared.length > 0 ? {took: `yes: ${still ? 'the game showed new text' : `the ${text} is gone`}, so the press worked; no need to look (the text is read from the screen and may be misspelt)`} : {}),
 				...(still && appeared.length === 0 ? {note: `the ${text} is still there and no new text appeared: fine for a fixed thing (a counter, a door) if the game shows its effect elsewhere; for something to pick up, the press didn't take (try again closer)`} : {}),
 			};
 			// A self-trained model has no distance fit: learn how big the thing looks when a press works there
