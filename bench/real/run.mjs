@@ -23,7 +23,7 @@ import {homedir, tmpdir} from 'node:os';
 import {dirname, join, resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {
-	edgeProfileDir, macJobs, openEdgeProfile, resolveAgy, resolveClaude, resolveCodex, sh, windowsJobs,
+	buaDiveAnswer, edgeProfileDir, macJobs, openEdgeProfile, resolveAgy, resolveBuaDive, resolveClaude, resolveCodex, sh, windowsJobs,
 } from './jobs.mjs';
 import {runSkydive, skydiveProblem} from './skydive.mjs';
 
@@ -52,18 +52,22 @@ const arg = (name, fallback) => {
 const reps = Number(arg('reps', '2'));
 // Which CLI drives the model: Claude Code (`claude -p`), the Codex CLI (`codex exec`, signed in with a ChatGPT plan),
 // the Antigravity CLI (`agy -p`, signed in with a Google account),
-// or no CLI: Skydive in the ChatGPT app, given the prompt like a person would (skydive.mjs)
+// or no CLI: Skydive in the ChatGPT app, given the prompt like a person would (skydive.mjs),
+// or a whole agent of its own: BUA Dive (`buadive.exe run`, Windows), with the model its settings name (Gemini Helium Low by default here)
 const agent = arg('agent', 'claude');
-if (!['claude', 'codex', 'agy', 'skydive'].includes(agent)) {
-	console.error(`--agent is claude, codex, agy or skydive, not ${agent}`);
+if (!['claude', 'codex', 'agy', 'skydive', 'buadive'].includes(agent)) {
+	console.error(`--agent is claude, codex, agy, skydive or buadive, not ${agent}`);
 	process.exit(2);
 }
 
-const model = arg('model', {codex: 'gpt-6.1-terra', agy: 'gemini-helium-low', skydive: 'skydive'}[agent] ?? 'claude-sonnet-5-5');
+const model = arg('model', {
+	codex: 'gpt-6.1-terra', agy: 'gemini-helium-low', skydive: 'skydive', buadive: 'gemini-helium',
+}[agent] ?? 'claude-sonnet-5-5');
 // Codex's Fast mode (sent as the priority service tier, about 1.5x on a ChatGPT plan); --ignore-user-config drops the user's own setting
 const fast = process.argv.includes('--fast');
 const only = arg('only')?.split(',');
-const conditions = arg('conditions', 'upstream,ours-cold,ours-warm').split(',');
+// BUA Dive brings its own tools: no server to compare, one condition
+const conditions = arg('conditions', agent === 'buadive' ? 'buadive' : 'upstream,ours-cold,ours-warm').split(',');
 const servers = {
 	upstream: resolve(arg('upstream', join(here, '../../.bench-baseline/dist/main.js'))),
 	ours: resolve(arg('ours', join(here, '../../dist/main.js'))),
@@ -82,6 +86,7 @@ const {tasks} = platform;
 const claude = agent === 'claude' ? resolveClaude() : undefined;
 const codex = agent === 'codex' ? resolveCodex() : undefined;
 const agy = agent === 'agy' ? resolveAgy() : undefined;
+const buaDive = agent === 'buadive' ? resolveBuaDive() : undefined;
 // Windows apps (Edge with a fresh profile, Settings) take longer to show their first window
 const openDelay = process.platform === 'win32' ? 4000 : 2500;
 
@@ -306,11 +311,81 @@ async function runOneSkydive(task, condition, rep, runDir) {
 	return record;
 }
 
+/**
+ * A BUA Dive run: `buadive.exe run GOAL` with its own tools and loop, no MCP server. It prints a banner once its
+ * local engines are up (boot), works, then prints its trace and exits (non-zero when it thinks it failed). Its
+ * time is all work from the banner on, like Skydive's; the checker reads the trace (see buaDiveAnswer).
+ */
+async function runOneBuaDive(task, condition, rep, runDir) {
+	const effort = arg('effort', 'low');
+	const t0 = Date.now();
+	const child = spawn(buaDive.command, [...buaDive.prefix, 'run', task.prompt, '--model', model, '--effort', effort, '--trace-out', join(runDir, 'trace.md')], {
+		cwd: runDir, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true,
+	});
+	let out = '';
+	let err = '';
+	let bannerMs;
+	child.stdout.on('data', (d) => {
+		out += d;
+		bannerMs ??= out.includes('=== BUA Dive Run') ? Date.now() - t0 : undefined;
+	});
+	child.stderr.on('data', (d) => {
+		err += d;
+	});
+	const timer = setTimeout(() => stop(child), 420_000);
+	const code = await new Promise((r) => {
+		child.on('close', r);
+	});
+	clearTimeout(timer);
+	const wallMs = Date.now() - t0;
+	const answer = buaDiveAnswer(out);
+	let pass = false;
+	try {
+		pass = Boolean(task.check(answer));
+	} catch {
+		pass = false;
+	}
+
+	if (!pass && existsSync(benchDir)) {
+		cpSync(benchDir, join(runDir, 'bench-dir'), {recursive: true});
+	}
+
+	const s = (ms) => Math.round(ms / 100) / 10;
+	const boot = bannerMs ?? 0;
+	const record = {
+		task: task.id,
+		os: platform.os,
+		condition,
+		rep,
+		pass,
+		wall_s: s(wallMs),
+		boot_s: s(boot),
+		work_s: s(wallMs - boot),
+		answer_s: 0,
+		exit_code: code,
+		agent,
+		model,
+		effort,
+		answer: answer.slice(-300),
+		run_dir: runDir,
+	};
+	writeFileSync(join(runDir, 'stdout.txt'), out);
+	writeFileSync(join(runDir, 'stderr.log'), err.slice(-20_000));
+	appendFileSync(resultsPath, `${JSON.stringify(record)}\n`);
+	console.error(`${pass ? 'PASS' : 'FAIL'} ${task.id} ${condition} #${rep}: ${record.wall_s} s (work ${record.work_s} s), exit ${code}`);
+	task.quit();
+	return record;
+}
+
 async function runOne(task, condition, rep, memoryDir) {
 	await setup(task);
 	const runDir = mkdtempSync(join(tmpdir(), `cu-real-${task.id}-${condition}-`));
 	if (agent === 'skydive') {
 		return runOneSkydive(task, condition, rep, runDir);
+	}
+
+	if (agent === 'buadive') {
+		return runOneBuaDive(task, condition, rep, runDir);
 	}
 
 	const work = join(runDir, 'work');
@@ -430,6 +505,11 @@ if (agent === 'skydive' && skydiveProblem()) {
 
 if (agent === 'agy' && !agy) {
 	console.error('Needs the Antigravity CLI (`agy`), signed in (`agy login`): each run is a headless `agy -p` session.');
+	process.exit(2);
+}
+
+if (agent === 'buadive' && !buaDive) {
+	console.error('Needs BUA Dive installed on Windows (%LOCALAPPDATA%\\Programs\\BUA Dive\\buadive.exe, from github.com/AliSharjeell/BUADive releases), with a provider signed in in its settings.');
 	process.exit(2);
 }
 

@@ -68,6 +68,13 @@ describe('real-screen bench jobs', () => {
 		expect(windowsMode({system: 0})).toBe('Custom');
 	});
 
+	it('checks BUA Dive by its trace, not by the goal its banner repeats', async () => {
+		const {buaDiveAnswer} = await import('./jobs.mjs');
+		const out = '=== BUA Dive Run ===\r\nProvider: Antigravity | Model: gemini-helium (Low)\r\nGoal: tell me the heading Example Domains\r\n\r\n## Summary\r\nDone.';
+		expect(buaDiveAnswer(out)).not.toContain('Example Domains');
+		expect(buaDiveAnswer(out)).toContain('Done.');
+	});
+
 	it('quotes PowerShell strings', () => {
 		expect(psQuote('C:\\Users\\O\'Brien\\x')).toBe('\'C:\\Users\\O\'\'Brien\\x\'');
 	});

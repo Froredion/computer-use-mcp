@@ -410,6 +410,24 @@ export function resolveAgy() {
 	return shim ? {command: 'cmd.exe', prefix: ['/d', '/s', '/c', shim]} : undefined;
 }
 
+/** BUA Dive (github.com/AliSharjeell/BUADive, Windows only): its installer puts buadive.exe in %LOCALAPPDATA%\\Programs\\BUA Dive. */
+export function resolveBuaDive() {
+	if (process.platform !== 'win32') {
+		return undefined;
+	}
+
+	const exe = join(process.env.LOCALAPPDATA ?? '', 'Programs', 'BUA Dive', 'buadive.exe');
+	return existsSync(exe) ? {command: exe, prefix: []} : undefined;
+}
+
+/**
+ * What BUA Dive's `run` printed, as the answer to check: its Markdown trace (plan, actions, what it saw, its summary)
+ * without the banner, which repeats the goal, so a job can't pass on words that were only in the prompt.
+ */
+export function buaDiveAnswer(stdout) {
+	return stdout.split(/\r?\n/).filter((l) => !/^(Goal|Provider):/.test(l) && !l.startsWith('=== BUA Dive Run')).join('\n');
+}
+
 export function resolveCodex() {
 	if (process.platform !== 'win32') {
 		return sh('codex', ['--version']) ? {command: 'codex', prefix: []} : undefined;
