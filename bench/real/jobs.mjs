@@ -307,6 +307,22 @@ export function resolveClaude() {
 }
 
 /** The Codex CLI: `codex` on macOS, the npm shim's codex.cmd (run through cmd) or a native codex.exe on Windows. */
+/** The Antigravity CLI: `agy` (on Windows, its .exe or a .cmd shim). */
+export function resolveAgy() {
+	if (process.platform !== 'win32') {
+		return sh('agy', ['--version']) ? {command: 'agy', prefix: []} : undefined;
+	}
+
+	const found = sh('where.exe', ['agy']).split(/\r?\n/).filter(Boolean);
+	const exe = found.find((p) => p.toLowerCase().endsWith('.exe'));
+	if (exe) {
+		return {command: exe, prefix: []};
+	}
+
+	const shim = found.find((p) => /\.cmd$/i.test(p));
+	return shim ? {command: 'cmd.exe', prefix: ['/d', '/s', '/c', shim]} : undefined;
+}
+
 export function resolveCodex() {
 	if (process.platform !== 'win32') {
 		return sh('codex', ['--version']) ? {command: 'codex', prefix: []} : undefined;

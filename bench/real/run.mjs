@@ -10,6 +10,7 @@
 //   npm run build && npm run bench:setup     (builds this server, and the baseline into .bench-baseline/)
 //   npm run bench:real -- [--reps 2] [--only T1,T3] [--conditions upstream,ours-cold,ours-warm] [--model claude-sonnet-5-5] [--upstream path/to/main.js] [--ours path/to/main.js] [--no-thinking]
 //   npm run bench:real -- --agent codex --model gpt-6.1-terra --conditions ours-cold [--fast]   (an OpenAI model, through `codex exec`; --fast for Codex's Fast mode)
+//   npm run bench:real -- --agent agy --model gemini-helium-low --conditions ours-cold   (a Gemini model, through the Antigravity CLI `agy -p`, signed in with `agy login`)
 //   npm run bench:real -- --agent skydive --conditions skydive   (macOS: Skydive, the ChatGPT app's live computer use; see skydive.mjs)
 //   npm run bench:real -- --edge-profile     (Windows: open the bench's Edge profile once, to dismiss its first-run screens)
 //
@@ -22,7 +23,7 @@ import {homedir, tmpdir} from 'node:os';
 import {dirname, join, resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {
-	edgeProfileDir, macJobs, openEdgeProfile, resolveClaude, resolveCodex, sh, windowsJobs,
+	edgeProfileDir, macJobs, openEdgeProfile, resolveAgy, resolveClaude, resolveCodex, sh, windowsJobs,
 } from './jobs.mjs';
 import {runSkydive, skydiveProblem} from './skydive.mjs';
 
@@ -49,15 +50,16 @@ const arg = (name, fallback) => {
 };
 
 const reps = Number(arg('reps', '2'));
-// Which CLI drives the model: Claude Code (`claude -p`) or the Codex CLI (`codex exec`, signed in with a ChatGPT plan),
+// Which CLI drives the model: Claude Code (`claude -p`), the Codex CLI (`codex exec`, signed in with a ChatGPT plan),
+// the Antigravity CLI (`agy -p`, signed in with a Google account),
 // or no CLI: Skydive in the ChatGPT app, given the prompt like a person would (skydive.mjs)
 const agent = arg('agent', 'claude');
-if (!['claude', 'codex', 'skydive'].includes(agent)) {
-	console.error(`--agent is claude, codex or skydive, not ${agent}`);
+if (!['claude', 'codex', 'agy', 'skydive'].includes(agent)) {
+	console.error(`--agent is claude, codex, agy or skydive, not ${agent}`);
 	process.exit(2);
 }
 
-const model = arg('model', {codex: 'gpt-6.1-terra', skydive: 'skydive'}[agent] ?? 'claude-sonnet-5-5');
+const model = arg('model', {codex: 'gpt-6.1-terra', agy: 'gemini-helium-low', skydive: 'skydive'}[agent] ?? 'claude-sonnet-5-5');
 // Codex's Fast mode (sent as the priority service tier, about 1.5x on a ChatGPT plan); --ignore-user-config drops the user's own setting
 const fast = process.argv.includes('--fast');
 const only = arg('only')?.split(',');
@@ -79,6 +81,7 @@ const platform = process.platform === 'win32' ? windowsJobs({benchDir}) : macJob
 const {tasks} = platform;
 const claude = agent === 'claude' ? resolveClaude() : undefined;
 const codex = agent === 'codex' ? resolveCodex() : undefined;
+const agy = agent === 'agy' ? resolveAgy() : undefined;
 // Windows apps (Edge with a fresh profile, Settings) take longer to show their first window
 const openDelay = process.platform === 'win32' ? 4000 : 2500;
 
@@ -173,6 +176,41 @@ function codexArgs(prompt, server, env) {
 	];
 }
 
+/**
+ * The Antigravity equivalent: `agy` has no flag for MCP servers or for switching its own tools off, so the server
+ * goes in the run's workspace (`.agents/mcp_config.json`, loaded on top of the user's global file) and permission
+ * rules stand in for the rest: our two tools allowed, its shell, file writes, browser and web denied. In print mode
+ * anything else that needs approval is refused, not asked. It loads MCP tools lazily: one `read_file` of the
+ * tool's cached schema, then `call_mcp_tool` for each call.
+ */
+function agyArgs(prompt, server, env, work) {
+	mkdirSync(join(work, '.agents'), {recursive: true});
+	writeFileSync(join(work, '.agents', 'mcp_config.json'), JSON.stringify({mcpServers: {cu: {command: process.execPath, args: [server], env, timeoutSeconds: 120}}}));
+	const settings = {
+		toolPermission: 'request-review',
+		permissions: {
+			allow: ['mcp(cu/computer)', 'mcp(cu/memory)'],
+			deny: ['command(*)', 'write_file(*)', 'browser(*)', 'web(*)'],
+		},
+	};
+	return ['-p', prompt, '--model', model, '--output-format', 'stream-json', '--disable-slash-commands', '--settings', JSON.stringify(settings)];
+}
+
+/** Antigravity's stream: tool steps (MCP calls go through `call_mcp_tool`) and a result with the reply and token usage. */
+function readAgy(events) {
+	const steps = events.filter((e) => e.event === 'step_update' && e.step_update?.step_type === 'tool' && e.step_update.state === 'DONE').map((e) => e.step_update);
+	const final = events.findLast((e) => e.event === 'result')?.result;
+	return {
+		answer: final?.response ?? '',
+		toolUses: steps.filter((s) => s.tool_name === 'call_mcp_tool').map((s) => ({
+			name: s.tool_info?.parameters?.ToolName, input: s.tool_info?.parameters?.Arguments ?? {}, failed: Boolean(s.tool_info?.error ?? s.error),
+		})),
+		turns: final?.num_turns,
+		cost: undefined,
+		tokens: final?.usage?.total_tokens,
+	};
+}
+
 function readClaude(events) {
 	const final = events.findLast((e) => e.type === 'result');
 	return {
@@ -225,8 +263,9 @@ function splitClock(out, arrivals, wallMs) {
 			continue;
 		}
 
-		// Claude: a tool result comes back as a user message; Codex: an item.completed for an MCP call
-		if ((e.type === 'user' && JSON.stringify(e.message?.content ?? '').includes('tool_result')) || (e.type === 'item.completed' && e.item?.type === 'mcp_tool_call')) {
+		// Claude: a tool result comes back as a user message; Codex: an item.completed for an MCP call; Antigravity: a finished call_mcp_tool step
+		if ((e.type === 'user' && JSON.stringify(e.message?.content ?? '').includes('tool_result')) || (e.type === 'item.completed' && e.item?.type === 'mcp_tool_call')
+			|| (e.event === 'step_update' && e.step_update?.tool_name === 'call_mcp_tool' && e.step_update.state === 'DONE')) {
 			lastTool = arrivals[i];
 		}
 	}
@@ -284,7 +323,9 @@ async function runOne(task, condition, rep, memoryDir) {
 		? spawn(codex.command, [...codex.prefix, ...codexArgs(task.prompt, server, env)], {
 			cwd: work, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true, env: {...process.env, RUST_LOG: 'info'},
 		})
-		: spawn(claude.command, [...claude.prefix, ...claudeArgs(task.prompt, server, env, runDir)], {cwd: work, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true});
+		: agent === 'agy'
+			? spawn(agy.command, [...agy.prefix, ...agyArgs(task.prompt, server, env, work)], {cwd: work, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true})
+			: spawn(claude.command, [...claude.prefix, ...claudeArgs(task.prompt, server, env, runDir)], {cwd: work, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true});
 	let out = '';
 	// When each line of the event stream arrived (ms from the start), to split a run into model and tool time
 	const arrivals = [];
@@ -325,7 +366,7 @@ async function runOne(task, condition, rep, memoryDir) {
 			return [];
 		}
 	});
-	const {answer, toolUses, turns, cost, tokens} = agent === 'codex' ? readCodex(events) : readClaude(events);
+	const {answer, toolUses, turns, cost, tokens} = {codex: readCodex, agy: readAgy}[agent]?.(events) ?? readClaude(events);
 	const clock = splitClock(out, arrivals, wallMs);
 	let pass = false;
 	try {
@@ -387,6 +428,11 @@ if (agent === 'skydive' && skydiveProblem()) {
 	process.exit(2);
 }
 
+if (agent === 'agy' && !agy) {
+	console.error('Needs the Antigravity CLI (`agy`), signed in (`agy login`): each run is a headless `agy -p` session.');
+	process.exit(2);
+}
+
 if (agent === 'codex' && !codex) {
 	console.error('Needs the Codex CLI (`codex`), signed in (`codex login`): each run is a headless `codex exec` session.');
 	process.exit(2);
@@ -437,7 +483,7 @@ const summary = (all) => {
 	const rs = all.filter((r) => !r.infra_error);
 	const skipped = all.length - rs.length;
 	const avg = (f) => rs.reduce((s, r) => s + (f(r) ?? 0), 0) / (rs.length || 1);
-	const price = agent === 'codex' ? `${Math.round(avg((r) => r.tokens) / 1000)}k tokens` : `$${avg((r) => r.cost_usd).toFixed(3)}`;
+	const price = agent === 'codex' || agent === 'agy' ? `${Math.round(avg((r) => r.tokens) / 1000)}k tokens` : `$${avg((r) => r.cost_usd).toFixed(3)}`;
 	// Work: the same clock for every agent (see splitClock); boot and answer are each side's own overhead
 	const work = rs.some((r) => r.work_s !== undefined) ? `  work ${avg((r) => r.work_s).toFixed(1).padStart(5)} s (boot ${avg((r) => r.boot_s).toFixed(1)}, answer ${avg((r) => r.answer_s).toFixed(1)})` : '';
 	return `${`${rs.filter((r) => r.pass).length}/${rs.length}`.padStart(5)}  ${avg((r) => r.wall_s).toFixed(1).padStart(6)} s${work}  ${avg((r) => r.tool_calls).toFixed(1).padStart(5)} calls  ${avg((r) => r.screenshots).toFixed(1).padStart(4)} shots  ${price}${skipped ? `  (${skipped} skipped: model at capacity)` : ''}`;

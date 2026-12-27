@@ -9,17 +9,20 @@ what we measured apart from what we only infer. Dates are when each was seen (ma
 **Speed** (2026-12-27, the same session as ours; seconds of work, from Return to its answer on screen, its
 session start not counted; ours on the same clock, see `run.mjs` `splitClock`):
 
-| Job | Runs | Skydive mean (median) | Ours, Haiku 5.5 |
-| --- | --- | --- | --- |
-| T1 Calculator 4821 × 37 | 5 | 19.0 (7.3) | 7.5 |
-| T2 TextEdit: save a note | 5 | 9.5 (10.0) | 11.5 (10.4) |
-| T3 Safari: follow a link | 5 | 12.2 (11.6) | 10.1 |
-| T4 Settings: macOS version | 5 | 7.5 (7.0) | 3.8 |
-| H1 Finder: rename a file (held out) | 3 | 5.0 (4.9) | 5.7 |
-| H2 Safari: fill a form (held out) | 3 | 13.5 (13.4) | 7.4 |
-| H3 Settings: Appearance (held out) | 3 | 9.3 (9.3) | 6.0 |
+| Job | Runs | Skydive mean (median) | Ours, Haiku 5.5 | Ours, Gemini Helium Low (`agy`, 3 runs) |
+| --- | --- | --- | --- | --- |
+| T1 Calculator 4821 × 37 | 5 | 19.0 (7.3) | 7.5 | 13.8 |
+| T2 TextEdit: save a note | 5 | 9.5 (10.0) | 11.5 (10.4) | 11.1 |
+| T3 Safari: follow a link | 5 | 12.2 (11.6) | 10.1 | 23.2 |
+| T4 Settings: macOS version | 5 | 7.5 (7.0) | 3.8 | 8.8 |
+| H1 Finder: rename a file (held out) | 3 | 5.0 (4.9) | 5.7 | 12.8 |
+| H2 Safari: fill a form (held out) | 3 | 13.5 (13.4) | 7.4 | 15.4 |
+| H3 Settings: Appearance (held out) | 3 | 9.3 (9.3) | 6.0 | 14.5 |
 
-All 29 of its runs passed. Roblox (`bench/sim`, seeds 201–203, 2026-12-27): 3 of 3 delivered, 77.2, 48 and 35 s
+All 29 of its runs passed. Gemini Helium Low (2026-12-27, `--agent agy`, through the Antigravity
+CLI; the model BUA Dive is tuned for) passed 21 of 21 but was slower than Haiku on six jobs and level on T2:
+a median 2.5 s a model turn, 4.7 turns a run for 1.9 calls. Part of that is `agy`, not the model: it loads an
+MCP tool lazily, reading the tool's cached schema first, which costs about a turn (2.5 s) before the first call. Roblox (`bench/sim`, seeds 201–203, 2026-12-27): 3 of 3 delivered, 77.2, 48 and 35 s
 plus 6.6–7.7 s of session start. Ours on the same layouts (2026-12-27, `walk_to` with the `model3` detector,
 which was trained on the game's own labels, an advantage Skydive doesn't have): Sonnet 5.5 39.1, 29.4 and
 27.9 s, 2–3 calls, the whole errand in one `run_script`; Haiku 5.5 184.9, 157.1 and 48 s. Earlier Sonnet runs
