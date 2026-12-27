@@ -20,8 +20,11 @@ session start not counted; ours on the same clock, see `run.mjs` `splitClock`):
 | H3 Settings: Appearance (held out) | 3 | 9.3 (9.3) | 6.0 |
 
 All 29 of its runs passed. Roblox (`bench/sim`, seeds 201–203, 2026-12-27): 3 of 3 delivered, 77.2, 48 and 35 s
-plus 6.6–7.7 s of session start. Sonnet 5.5 with `walk_to` did the same layouts in 49.2, 46.8 and 44.4 s
-(2026-12-21, `scratch/sim/job4`); Haiku 5.5 in 184.9, 157.1 and 48 s.
+plus 6.6–7.7 s of session start. Ours on the same layouts (2026-12-27, `walk_to` with the `model3` detector,
+which was trained on the game's own labels, an advantage Skydive doesn't have): Sonnet 5.5 39.1, 29.4 and
+27.9 s, 2–3 calls, the whole errand in one `run_script`; Haiku 5.5 184.9, 157.1 and 48 s. Earlier Sonnet runs
+took 49.2, 46.8 and 44.4 s (2026-12-21), and a batch with a since-dropped `walk_to` change 42.3, 169.2 s and a
+fail, so three runs a layout are noisy.
 
 **Session start:** 6.1–7.7 s from Control+Space to a bar that takes a prompt, about 3 s of it its own
 spinner. Each job here starts a new session; a person reusing one would pay it once.
