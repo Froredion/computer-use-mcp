@@ -11,13 +11,12 @@ describe('real-screen bench jobs', () => {
 		expect(form.check(`The code is ${confirmationCode(`${signup.name}|${signup.email}|Pro`)}.`)).toBe(false);
 	});
 
-	it('has the same four jobs on macOS and Windows', () => {
-		// The held-out jobs (macOS only) aren't part of the matched set
-		const ids = (jobs) => jobs.tasks.filter((t) => !t.heldOut).map((t) => t.id.split('-')[0]);
+	it('has the same jobs on macOS and Windows', () => {
+		const ids = (jobs) => jobs.tasks.map((t) => `${t.id.split('-')[0]}${t.heldOut ? '*' : ''}`);
 		// Building the sets runs no command that matters off their OS: version reads come back empty
-		expect(ids(macJobs({benchDir: '/x'}))).toEqual(['T1', 'T2', 'T3', 'T4']);
+		expect(ids(macJobs({benchDir: '/x'}))).toEqual(['T1', 'T2', 'T3', 'T4', 'H1*', 'H2*', 'H3*']);
 		const win = windowsJobs({benchDir: 'C:\\Users\\Player1\\cu-bench'});
-		expect(ids(win)).toEqual(['T1', 'T2', 'T3', 'T4']);
+		expect(ids(win)).toEqual(['T1', 'T2', 'T3', 'T4', 'H1*', 'H2*', 'H3*']);
 		for (const task of win.tasks) {
 			expect(typeof task.open).toBe('function');
 			expect(typeof task.quit).toBe('function');
@@ -58,6 +57,15 @@ describe('real-screen bench jobs', () => {
 		expect(decodeText(Buffer.concat([Buffer.from([0xEF, 0xBB, 0xBF]), Buffer.from(text)]))).toBe(text);
 		expect(decodeText(Buffer.concat([Buffer.from([0xFF, 0xFE]), Buffer.from(text, 'utf16le')]))).toBe(text);
 		expect(decodeText(Buffer.concat([Buffer.from([0xFE, 0xFF]), Buffer.from(text, 'utf16le').swap16()]))).toBe(text);
+	});
+
+	it('reads Windows\' mode as Settings names it', async () => {
+		const {windowsMode} = await import('./jobs.mjs');
+		expect(windowsMode({apps: 1, system: 1})).toBe('Light');
+		expect(windowsMode({apps: 0, system: 0})).toBe('Dark');
+		expect(windowsMode({apps: 1, system: 0})).toBe('Custom');
+		expect(windowsMode({})).toBe('Light');
+		expect(windowsMode({system: 0})).toBe('Custom');
 	});
 
 	it('quotes PowerShell strings', () => {

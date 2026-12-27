@@ -8,6 +8,7 @@ import {
 } from 'node:fs';
 import {homedir, tmpdir} from 'node:os';
 import {dirname, join} from 'node:path';
+import {pathToFileURL} from 'node:url';
 
 export const guard = ' Only work in that app; leave every other window alone.';
 export const noteText = 'Benchmark note: the quick brown fox jumps over the lazy dog.';
@@ -274,8 +275,72 @@ export function windowsJobs({benchDir}) {
 				prompt: `In Settings, which is open, find this PC's Windows version (it's under System, then About, in Windows specifications) and tell me its Version and its OS build.${guard}`,
 				check: windowsVersionCheck(info),
 			},
+			// Held out, as on macOS: run only with --only H, using only files the bench makes in %USERPROFILE%\cu-bench
+			{
+				id: 'H1-explorer-rename',
+				app: 'File Explorer',
+				heldOut: true,
+				// Explorer always runs (it's the shell): open a window on the bench folder, and close only that one after
+				open() {
+					writeFileSync(join(benchDir, 'draft-report.txt'), 'Quarterly numbers, draft.\r\n');
+					ps(`Start-Process explorer.exe -ArgumentList ${psQuote(benchDir)}`);
+				},
+				quit: () => closeExplorerWindows(benchDir),
+				inUse: () => false,
+				// Explorer hides known extensions by default, so the file may show as "draft-report": the check wants the real name
+				prompt: `In File Explorer, a window showing the folder cu-bench is open. Rename the file draft-report.txt in it to final-report.txt.${guard}`,
+				check: () => existsSync(join(benchDir, 'final-report.txt')) && !existsSync(join(benchDir, 'draft-report.txt')),
+			},
+			{
+				id: 'H2-edge-form',
+				app: 'Microsoft Edge',
+				heldOut: true,
+				open() {
+					writeFileSync(join(benchDir, 'signup.html'), signupPage);
+					openEdgeProfile(pathToFileURL(join(benchDir, 'signup.html')).href);
+				},
+				quit: quitEdgeProfile,
+				inUse: () => ps('Get-Process msedge -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowHandle -ne 0 } | Select-Object -First 1 -ExpandProperty Id') !== '',
+				prompt: `In Microsoft Edge, which is open on a sign-up form, fill it in: full name ${signup.name}, email ${signup.email}, plan ${signup.plan}, and agree to the terms. Then submit it and tell me the confirmation code the page shows.${guard}`,
+				check: (answer) => answer.includes(confirmationCode(`${signup.name}|${signup.email}|${signup.plan}`)),
+			},
+			{
+				id: 'H3-settings-mode',
+				app: 'Settings',
+				heldOut: true,
+				open: () => ps('Start-Process ms-settings:'),
+				quit: () => kill('SystemSettings'),
+				inUse: () => false,
+				prompt: `In Settings, which is open, find whether this PC's mode (under Personalization, then Colors, "Choose your mode") is set to Light, Dark or Custom, and tell me which.${guard}`,
+				check: (answer) => new RegExp(`\\b${windowsMode(readWindowsMode())}\\b`, 'i').test(answer),
+			},
 		],
 	};
+}
+
+/** Settings' "Choose your mode": Light or Dark when Windows and apps agree, Custom when they differ. */
+export function windowsMode({apps = 1, system = 1}) {
+	// A value never written is Windows' default, light
+	if (Boolean(apps) === Boolean(system)) {
+		return apps ? 'Light' : 'Dark';
+	}
+
+	return 'Custom';
+}
+
+function readWindowsMode() {
+	const json = ps('Get-ItemProperty \'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize\' -ErrorAction SilentlyContinue | Select-Object AppsUseLightTheme,SystemUsesLightTheme | ConvertTo-Json -Compress');
+	try {
+		const v = JSON.parse(json);
+		return {apps: v.AppsUseLightTheme ?? undefined, system: v.SystemUsesLightTheme ?? undefined};
+	} catch {
+		return {};
+	}
+}
+
+/** Closes the Explorer windows showing DIR (and no others), through the shell's own window list. */
+function closeExplorerWindows(dir) {
+	ps(`(New-Object -ComObject Shell.Application).Windows() | Where-Object { try { $_.Document.Folder.Self.Path -eq ${psQuote(dir)} } catch { $false } } | ForEach-Object { $_.Quit() }`);
 }
 
 // ---------------------------------------------------------------- the Claude Code CLI
