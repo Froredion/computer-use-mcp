@@ -425,7 +425,7 @@ export function resolveBuaDive() {
  * without the banner, which repeats the goal, so a job can't pass on words that were only in the prompt.
  */
 export function buaDiveAnswer(stdout) {
-	return stdout.split(/\r?\n/).filter((l) => !/^(Goal|Provider):/.test(l) && !l.startsWith('=== BUA Dive Run')).join('\n');
+	return stdout.split(/\r?\n/).filter((l) => !/^(Goal|Provider):|^- \*\*Goal\*\*:/.test(l) && !l.startsWith('=== BUA Dive Run')).join('\n');
 }
 
 export function resolveCodex() {

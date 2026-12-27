@@ -70,7 +70,7 @@ describe('real-screen bench jobs', () => {
 
 	it('checks BUA Dive by its trace, not by the goal its banner repeats', async () => {
 		const {buaDiveAnswer} = await import('./jobs.mjs');
-		const out = '=== BUA Dive Run ===\r\nProvider: Antigravity | Model: gemini-helium (Low)\r\nGoal: tell me the heading Example Domains\r\n\r\n## Summary\r\nDone.';
+		const out = '=== BUA Dive Run ===\r\nProvider: Antigravity | Model: gemini-helium (Low)\r\nGoal: tell me the heading Example Domains\r\n- **Goal**: tell me the heading Example Domains\r\n\r\n## Summary\r\nDone.';
 		expect(buaDiveAnswer(out)).not.toContain('Example Domains');
 		expect(buaDiveAnswer(out)).toContain('Done.');
 	});

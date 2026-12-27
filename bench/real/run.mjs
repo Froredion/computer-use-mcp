@@ -362,6 +362,9 @@ async function runOneBuaDive(task, condition, rep, runDir) {
 		boot_s: s(boot),
 		work_s: s(wallMs - boot),
 		answer_s: 0,
+		// Its own count, from the trace's metrics line ("calls=2")
+		tool_calls: Number(/\bcalls=(\d+)/.exec(out)?.[1] ?? 0),
+		screenshots: (out.match(/Tool: `screenshot/g) ?? []).length,
 		exit_code: code,
 		agent,
 		model,
@@ -372,7 +375,7 @@ async function runOneBuaDive(task, condition, rep, runDir) {
 	writeFileSync(join(runDir, 'stdout.txt'), out);
 	writeFileSync(join(runDir, 'stderr.log'), err.slice(-20_000));
 	appendFileSync(resultsPath, `${JSON.stringify(record)}\n`);
-	console.error(`${pass ? 'PASS' : 'FAIL'} ${task.id} ${condition} #${rep}: ${record.wall_s} s (work ${record.work_s} s), exit ${code}`);
+	console.error(`${pass ? 'PASS' : 'FAIL'} ${task.id} ${condition} #${rep}: ${record.wall_s} s, ${record.tool_calls} calls, exit ${code}`);
 	task.quit();
 	return record;
 }
