@@ -12,6 +12,7 @@
 //   node bench/sim/job.mjs --label screenshots --reps 3
 //   node bench/sim/job.mjs --agent skydive --label skydive --reps 3   (Skydive; see bench/real/skydive.mjs)
 //   node bench/sim/job.mjs --agent opensky --label opensky --reps 3 --model gpt-6.1-terra --plan chatgpt-pro   (Opensky; see bench/real/opensky.mjs)
+//   ... --memory DIR: keep memory per layout in DIR, so running the same layouts again replays what worked
 import {appendFileSync, mkdirSync, writeFileSync} from 'node:fs';
 import {spawn} from 'node:child_process';
 import {join, resolve} from 'node:path';
@@ -36,6 +37,7 @@ const outDir = resolve(arg('out', join('/tmp', 'cu-sim-job')));
 const timeoutS = Number(arg('timeout', '600'));
 const firstSeed = Number(arg('seed', '201'));
 const budget = arg('budget', '4');
+const memoryRoot = arg('memory') && resolve(arg('memory'));
 mkdirSync(outDir, {recursive: true});
 const resultsPath = join(outDir, 'results.jsonl');
 
@@ -93,7 +95,8 @@ async function runOne(rep) {
 		return record;
 	}
 
-	const env = {COMPUTER_USE_MCP_MEMORY_DIR: join(runDir, 'memory')};
+	// --memory DIR: memory kept per layout across runs (a second pass on a layout starts with what the first kept); else fresh
+	const env = {COMPUTER_USE_MCP_MEMORY_DIR: memoryRoot ? join(memoryRoot, `seed-${seed}`) : join(runDir, 'memory')};
 	for (const k of ['COMPUTER_USE_MCP_DETECTOR', 'COMPUTER_USE_MCP_TRAINER_PYTHON', 'COMPUTER_USE_MCP_TRAIN_DIR', 'COMPUTER_USE_MCP_WALK_TRACE']) {
 		if (process.env[k]) {
 			env[k] = process.env[k];
