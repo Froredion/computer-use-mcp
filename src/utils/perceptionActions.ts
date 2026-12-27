@@ -320,11 +320,13 @@ const windowlessGiveUpMs = 4000;
 
 /** Tracks how long the screen has looked the same, one grey thumbnail per check(). */
 function stillWatch(space: ScreenSpace, now: () => number = () => performance.now()) {
-	const rect = screenRect(space);
+	const screen = screenRect(space);
 	let last: Uint8Array | undefined;
 	let stillSince = now();
 	return {
-		async check(): Promise<number> {
+		/** WINDOW, when known, is the one being searched: only it is watched, so music playing or a video in another window doesn't count as change. */
+		async check(window?: Rect): Promise<number> {
+			const rect = (window && intersect(window, screen)) ?? screen;
 			try {
 				const t = await helperCall<Thumb>('thumb', {...rect, maxw: thumbWidth(rect.w)});
 				const cur = Buffer.from(t.gray, 'base64');
@@ -411,6 +413,8 @@ export async function waitFor(
 	let lastStill = -Infinity;
 	// Since when the app has had no window at all (it runs, but its last window closed)
 	let windowlessSince: number | undefined;
+	// The window last searched, whose stillness counts (not the whole screen's)
+	let searchedWindow: Rect | undefined;
 	for (;;) {
 		const useOcr = Boolean(opts.gone) || performance.now() - lastOcr >= ocrEveryMs;
 		let first: Match | undefined;
@@ -436,6 +440,7 @@ export async function waitFor(
 
 			if (r) {
 				windowlessSince = undefined;
+				searchedWindow = r.tree.window;
 			}
 
 			if (r?.searched.includes('ocr')) {
@@ -477,7 +482,7 @@ export async function waitFor(
 		if (still && performance.now() - lastStill >= stillEveryMs) {
 			lastStill = performance.now();
 			// eslint-disable-next-line no-await-in-loop
-			stillMs = await still.check();
+			stillMs = await still.check(searchedWindow);
 		}
 
 		const stillFrom = performance.now() - stillMs;
