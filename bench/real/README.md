@@ -73,6 +73,28 @@ What it shows:
 Caveats as for macOS: 2 runs per cell on one machine, and it was a person's own desktop (other apps open,
 music playing), not a clean one.
 
+Against BUA Dive (github.com/AliSharjeell/BUADive v1.0.0, a Windows agent with its own tools and loop, run
+with `--agent buadive` on Gemini Helium Low, effort low, the model its author benchmarks with), same machine,
+same day, same checks. End-to-end seconds (start to exit), since BUA Dive has no separate start-up to split off:
+
+| Job | Original | This fork (Sonnet 5.5, empty memory) | BUA Dive (Gemini Helium Low) |
+| --- | --- | --- | --- |
+| T1 Calculator | 10.8 s, 2/2 | 6.2 s, 2/2 | 8.7 s, 2/2 |
+| T2 Notepad save | 40.6 s, 2/2 | 15.8 s, 2/2 | 22.5 s, 3/3 |
+| T3 Edge link | 14.1 s, 2/2 | 8.7 s, 2/2 | 19.3 s, 2/2 |
+| T4 Settings version | 59.1 s, 2/2 | 25.0 s, 2/2 | 22.8 s, 1/2 |
+| H1 Explorer rename | 16.1 s, 2/2 | 10.1 s, 2/2 | 22.6 s, 1/2 |
+| H2 Edge form | 16.4 s, 2/2 | 9.8 s, 2/2 | 19.7 s, 2/2 |
+| H3 Settings mode | 17.2 s, 2/2 | 9.2 s, 2/2 | 16.6 s, 1/2 |
+| **Average** | **24.9 s, 14/14** | **12.1 s, 14/14** | **18.9 s, 12/15** |
+
+This fork's T1 and T4 are from the rerun with the fixes above. One BUA Dive Notepad run is left out: the bench
+left an earlier run's tab open in Notepad (fixed since), so it didn't start clean. Its three failures were its
+own: File Explorer's window looked empty to it (it reported success anyway), and twice it lost the Settings
+window and stopped. Caveats: a different model on each side; each `buadive.exe run` starts its model session
+cold (about 5 s to the first reply), where the BUA Dive app keeps one warm; and its local shortcuts for simple
+commands (scroll, open a folder or a site without the model) don't come up in these jobs.
+
 The jobs match the macOS ones one for one:
 
 | Job | macOS | Windows |
