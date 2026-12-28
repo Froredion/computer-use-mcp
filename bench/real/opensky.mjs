@@ -199,6 +199,7 @@ export async function runOpensky(task, {timeoutS = 240, evidence} = {}) {
 		}
 
 		if (!pass && all.some((l) => tookOver.test(l))) {
+			// eslint-disable-next-line no-await-in-loop
 			await stopOpensky();
 			return {
 				pass: false, wallMs: t, startMs, waitedMs, frontApps: [...fronts], answer: [...seen].join(' | '), events,
@@ -220,8 +221,8 @@ export async function runOpensky(task, {timeoutS = 240, evidence} = {}) {
 			break;
 		}
 
-		// eslint-disable-next-line no-await-in-loop
 		// OPENSKY_POLL_MS: a slower poll, only to check that the bench's captures don't disturb Opensky (OPENSKY.md)
+		// eslint-disable-next-line no-await-in-loop
 		await sleep(Number(process.env.OPENSKY_POLL_MS ?? 300));
 	}
 

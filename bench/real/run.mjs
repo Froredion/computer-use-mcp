@@ -195,7 +195,13 @@ function codexArgs(prompt, server, env) {
  */
 function agyArgs(prompt, server, env, work) {
 	mkdirSync(join(work, '.agents'), {recursive: true});
-	writeFileSync(join(work, '.agents', 'mcp_config.json'), JSON.stringify({mcpServers: {cu: {command: process.execPath, args: [server], env, timeoutSeconds: 120}}}));
+	writeFileSync(join(work, '.agents', 'mcp_config.json'), JSON.stringify({
+		mcpServers: {
+			cu: {
+				command: process.execPath, args: [server], env, timeoutSeconds: 120,
+			},
+		},
+	}));
 	const settings = {
 		toolPermission: 'request-review',
 		permissions: {
