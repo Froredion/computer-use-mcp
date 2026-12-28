@@ -1,7 +1,7 @@
 import {describe, it, expect} from 'vitest';
 import {
 	changedPixels, clickPoint, findInOcr, findInTree, formatTree, intersect, matchKind, mergeOcrFallback, normalizeText, pickMatch,
-	pressTarget, rankMatches, regionToLogical, roleMatches, thumbWidth, toScreenshotBox, wantsOcrFallback, withoutStrayLetters, type AxNode, type Match,
+	pressTarget, rankMatches, regionToLogical, roleMatches, thumbWidth, toScreenshotBox, wantsOcrFallback, withoutStrayLetters, menuMatches, menuName, type AxNode, type Match, type MenuCommand,
 } from './perception.js';
 
 const screen = {
@@ -347,5 +347,50 @@ describe('clickPoint', () => {
 		};
 		expect(clickPoint(caption)).toEqual({x: 112, y: 206});
 		expect(clickPoint(caption, [0, -16])).toEqual({x: 112, y: 190});
+	});
+});
+
+describe('menuMatches', () => {
+	const commands: MenuCommand[] = [
+		{
+			i: 0, path: ['File'], title: 'Export as PDF…', en: true, key: 'cmd+e',
+		},
+		{
+			i: 1, path: ['File'], title: 'Close', en: true,
+		},
+		{
+			i: 2, path: ['Window'], title: 'Close', en: false,
+		},
+		{
+			i: 3, path: ['Format', 'Font'], title: 'Show Fonts', en: true,
+		},
+		{
+			i: 4, path: ['File'], title: 'Export…', en: true,
+		},
+	];
+
+	it('finds a command by its title, ellipsis and case aside', () => {
+		expect(menuMatches(commands, 'export as pdf', true).map((c) => c.i)).toEqual([0]);
+	});
+
+	it('takes the menus that lead to it, with › or >', () => {
+		expect(menuMatches(commands, 'Window › Close', true).map((c) => c.i)).toEqual([2]);
+		expect(menuMatches(commands, 'file > close', true).map((c) => c.i)).toEqual([1]);
+		expect(menuMatches(commands, 'Font > Show Fonts', true).map((c) => c.i)).toEqual([3]);
+		expect(menuMatches(commands, 'Edit > Close', true)).toEqual([]);
+	});
+
+	it('puts enabled commands first among the same name', () => {
+		expect(menuMatches(commands, 'Close', true).map((c) => c.i)).toEqual([1, 2]);
+	});
+
+	it('keeps loose matches out unless asked for, exact first', () => {
+		expect(menuMatches(commands, 'Export', true).map((c) => c.i)).toEqual([4]);
+		expect(menuMatches(commands, 'Export', false).map((c) => c.i)).toEqual([4, 0]);
+		expect(menuMatches(commands, 'PDF', true)).toEqual([]);
+	});
+
+	it('names a command the way a person would', () => {
+		expect(menuName(commands[3]!)).toBe('Format › Font › Show Fonts');
 	});
 });

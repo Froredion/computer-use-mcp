@@ -666,3 +666,40 @@ export function thumbWidth(logicalWidth: number): number {
 
 /** Changed-pixel count above which wait_for treats a region as changed (ignores a text caret's blink). */
 export const changeMinPixels = 20;
+
+// --- Menu bar commands ---
+
+/** A command of the app's menu bar, as the helper's `menus` reads it without opening a menu. */
+export type MenuCommand = {i: number; path: string[]; title: string; en: boolean; key?: string};
+
+/** How a person names it: "File › Export as PDF…". */
+export const menuName = (c: Pick<MenuCommand, 'path' | 'title'>) => [...c.path, c.title].join(' › ');
+
+/**
+ * The menu commands `query` names, best first. The query is the command's title ("Export as PDF"),
+ * optionally after the menus that lead to it ("File › Export as PDF", "File > Export as PDF"). `exactOnly`
+ * keeps only commands named exactly, which is all click_text acts on: a hidden command pressed on a loose
+ * match would be a guess the screen can't show.
+ */
+export function menuMatches(commands: MenuCommand[], query: string, exactOnly: boolean): (MenuCommand & {match: MatchKind})[] {
+	const parts = query.split(/\s*(?:›|>)\s*/).filter(Boolean);
+	const title = parts.pop() ?? '';
+	const menus = parts.map(normalizeText);
+	const hits: (MenuCommand & {match: MatchKind})[] = [];
+	for (const c of commands) {
+		const kind = matchKind(c.title, title);
+		if (!kind || (exactOnly && kind !== 'exact')) {
+			continue;
+		}
+
+		// The menus named must be the ones right above the command: "Export as PDF" under "File"
+		const above = c.path.slice(-menus.length).map(normalizeText);
+		if (menus.length > 0 && (menus.length > c.path.length || menus.some((m, k) => m !== above[k]))) {
+			continue;
+		}
+
+		hits.push({...c, match: kind});
+	}
+
+	return hits.sort((a, b) => matchRank[b.match] - matchRank[a.match] || Number(b.en) - Number(a.en));
+}

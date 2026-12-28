@@ -5,6 +5,7 @@ import {helperCall, HelperError, pressMethod} from './perceptionHelper.js';
 import {
 	changedPixels, changeMinPixels, clickPoint, findInOcr, findInTree, formatTree, intersect, mergeOcrFallback, pickMatch, wantsOcrFallback,
 	pressTarget, regionToLogical, thumbWidth, toScreenshotBox, type AxNode, type Match, type OcrLine, type Rect,
+	menuMatches, menuName, roleMatches, type MenuCommand,
 } from './perception.js';
 import type {ScreenSpace} from './scaling.js';
 
@@ -180,14 +181,66 @@ const candidateLine = (scale: number) => (m: Match, i: number) => {
 };
 
 export async function find(text: string, role: string | undefined, target: Target, space: ScreenSpace) {
+	const t0 = performance.now();
 	const r = await findText(text, role, target, space);
+	// Nothing named exactly in the window: the app's menu commands may have it
+	const menu = wantsMenus(r.matches, role) ? await menuCommands(r.tree.pid, text, false) : [];
 	return {
 		matches: r.matches.slice(0, 20).map((m) => describeMatch(m, space.scale)),
 		...(r.matches.length > 20 ? {more: r.matches.length - 20} : {}),
-		searched: r.searched,
+		...(menu.length > 0
+			? {
+				menu: menu.slice(0, 5).map((c) => ({command: menuName(c), ...(c.key ? {key: c.key} : {}), ...(c.en ? {} : {enabled: false})})),
+				menu_note: 'Commands of the app\'s menu bar, not on screen: click_text with one\'s exact name presses it without opening the menu (or press its key).',
+			}
+			: {}),
+		searched: menu.length > 0 ? [...r.searched, 'menu'] : r.searched,
 		app: r.tree.app,
-		ms: r.ms,
+		ms: ms(t0),
 	};
+}
+
+/** Menu commands are looked up on macOS when the window has nothing named exactly, and the role (if any) allows a menu item. */
+function wantsMenus(matches: Match[], role: string | undefined): boolean {
+	return process.platform === 'darwin' && !matches.some((m) => m.match === 'exact') && (!role || roleMatches({role: 'AXMenuItem'}, role));
+}
+
+type Menus = {walk: number; app: string; pid: number; complete: boolean; commands: MenuCommand[]};
+
+/** The app's menu commands that `text` names (exactly, with `exactOnly`), with the walk to press them by. Empty if the menu bar can't be read. */
+async function menuCommands(pid: number, text: string, exactOnly: boolean): Promise<(ReturnType<typeof menuMatches>[number] & {walk: number; complete: boolean})[]> {
+	try {
+		const menus = await helperCall<Menus>('menus', {pid}, 5000);
+		return menuMatches(menus.commands, text, exactOnly).map((c) => ({...c, walk: menus.walk, complete: menus.complete}));
+	} catch {
+		return [];
+	}
+}
+
+/**
+ * The one menu command `text` names exactly, to press instead of clicking: undefined when none does.
+ * Throws when the name is a menu command that can't be pressed (disabled, or several of that name), so
+ * the caller can say why instead of "not found".
+ */
+async function menuCommandToPress(pid: number, text: string) {
+	const hits = await menuCommands(pid, text, true);
+	if (hits.length === 0) {
+		return undefined;
+	}
+
+	const enabled = hits.filter((c) => c.en);
+	if (enabled.length === 0) {
+		throw new Error(`"${text}" is the menu command ${hits.map((c) => menuName(c)).join(', ')}, but it is disabled right now`);
+	}
+
+	// An item and its Option-key alternate ("Empty Trash…" / "Empty Trash") read as one command; the first is the one shown
+	const distinct = [...new Map(enabled.map((c) => [menuName({path: c.path, title: c.title.replace(/(…|\.\.\.)$/, '')}).toLowerCase(), c])).values()];
+	if (distinct.length > 1) {
+		throw new Error(`"${text}" names ${distinct.length} menu commands: ${distinct.map((c) => `"${menuName(c)}"`).join(', ')}. Pass the one meant, e.g. "${menuName(distinct[0]!)}"`);
+	}
+
+	// A menu bar read only in part could hide a second command of the same name
+	return distinct[0]!.complete ? distinct[0]! : undefined;
 }
 
 export type ClickButton = 'left' | 'right' | 'middle' | 'double';
@@ -215,8 +268,32 @@ export async function clickText(
 ) {
 	const t0 = performance.now();
 	const r = await findText(opts.text, opts.role, opts, space);
-	const target = pickMatch(r.matches, opts.text, opts.index, candidateLine(space.scale));
 	const button = opts.button ?? 'left';
+	// Not named exactly in the window: a command of a closed menu is pressed as it is, without opening the menu
+	if (button === 'left' && opts.index === undefined && !opts.offset && wantsMenus(r.matches, opts.role)) {
+		let command: Awaited<ReturnType<typeof menuCommandToPress>>;
+		try {
+			command = await menuCommandToPress(r.tree.pid, opts.text);
+		} catch (error) {
+			// Only worth saying when the window had nothing to click either
+			if (r.matches.length === 0) {
+				throw error;
+			}
+		}
+
+		if (command) {
+			const pressed = await helperCall<{pressed: boolean; err?: number}>('press', {walk: command.walk, i: command.i});
+			if (!pressed.pressed) {
+				throw new Error(`Pressing the menu command "${menuName(command)}" failed (AXError ${pressed.err})${command.key ? `; its key is ${command.key}` : ''}`);
+			}
+
+			return {
+				clicked: {source: 'menu', text: menuName(command), ...(command.key ? {key: command.key} : {})}, method: 'AXPress (menu bar)', ms: ms(t0),
+			};
+		}
+	}
+
+	const target = pickMatch(r.matches, opts.text, opts.index, candidateLine(space.scale));
 	const {x: cx, y: cy} = clickPoint(target.rect, opts.offset);
 	// With an offset the click is meant to land beside the match, so there's nothing to hit-test
 	if (target.source === 'ax' && target.node !== undefined && !opts.offset) {
@@ -509,4 +586,33 @@ export async function pixel(logical: [number, number]) {
 	const t0 = performance.now();
 	const r = await helperCall<{hex: string}>('pixel', {x: logical[0], y: logical[1]});
 	return {hex: r.hex, ms: ms(t0)};
+}
+
+/**
+ * Refuse input while macOS shows a password, permission, Gatekeeper or log-in prompt: those are a
+ * person's to answer, and a click or keystroke meant for the app behind could land on one instead.
+ * About 5 ms. COMPUTER_USE_MCP_SYSTEM_PROMPTS=allow turns the check off; elsewhere than macOS, or when the
+ * helper can't run, nothing is checked.
+ */
+export async function assertNoSystemPrompt(action: string): Promise<void> {
+	if (process.platform !== 'darwin' || process.env.COMPUTER_USE_MCP_SYSTEM_PROMPTS?.trim().toLowerCase() === 'allow') {
+		return;
+	}
+
+	let shown: string | undefined;
+	try {
+		// The helper answers in order, so a slow tree read ahead of this (a prompt's own takes seconds) makes it wait
+		shown = (await helperCall<{prompt?: string}>('sysprompt', {}, 15_000)).prompt;
+	} catch (error) {
+		// A helper that can't run checks nothing; one that didn't answer in time may be hiding a prompt
+		if (isHelperTimeout(error)) {
+			throw new Error(`${action} refused: could not check whether macOS is showing a password or permission prompt (the perception helper did not answer). Try again.`);
+		}
+
+		return;
+	}
+
+	if (shown) {
+		throw new Error(`${action} refused: macOS is showing a password or permission prompt (${shown}). Those are for a person to answer, so nothing is clicked or typed while one is up. Ask the user to answer it, then carry on.`);
+	}
 }

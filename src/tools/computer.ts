@@ -31,6 +31,7 @@ import {playOnMac} from '../utils/sequenceMac.js';
 import {playOnWindows, winNativeInput} from '../utils/sequenceWin.js';
 import {
 	clickText, find, findText, focusApp, getTree, pixel, settleScreen, uiTree, waitFor, type ClickButton,
+	assertNoSystemPrompt,
 } from '../utils/perceptionActions.js';
 import {
 	runScript, scriptActions, scriptForm, validateScript, type ResolvedStep, type ScriptDeps, type ScriptResult, type ScriptStep,
@@ -176,8 +177,8 @@ const actionDescription = `The action:
 * scroll: coordinate and text "up"/"down"/"left"/"right", optionally ":N" pixels (default 300), e.g. "down:500"
 * get_screenshot: first waits for the screen to stop changing (up to 2 s), so don't wait before it
 * ui_tree: text outline of the frontmost window (or app/window): role, label, value, state, centre and size. A few KB, no image
-* find: locate text (role, app, window optional) in the Accessibility tree, then by OCR; matches best first with source "ax"/"ocr", centre, box
-* click_text: find, then click the best match (button, index, offset [dx, dy] to click beside it). A covered button/link/checkbox is pressed through Accessibility instead. Errors listing candidates on a tie unless index is given
+* find: locate text (role, app, window optional) in the Accessibility tree, then by OCR; matches best first with source "ax"/"ocr", centre, box. On macOS, with no exact match, also the app's menu commands that match (menu)
+* click_text: find, then click the best match (button, index, offset [dx, dy] to click beside it). A covered button/link/checkbox is pressed through Accessibility instead. On macOS, a menu command named exactly ("Export as PDF", or "File > Export as PDF") is pressed without opening its menu when the window has nothing of that name. Errors listing candidates on a tie unless index is given
 * wait_for: poll locally until text appears (gone: true: disappears), or change: {region?} sees pixels change, up to timeout s. Waiting for text gives up early once the screen has been still for 1.5 s without it (patient: true waits the full timeout). As a single call, once the text is found it also returns the window's ui_tree outline, so no separate look is needed
 * pixel: colour at coordinate as "#rrggbb"
 * focus_app: bring app (window optional) to the front with keyboard focus, waiting up to timeout s (default 5) for one still starting; do it before typing into an app that may not be in front. As a single call it also returns the window's ui_tree outline, so no separate look is needed
@@ -582,6 +583,28 @@ let aimView: {x: number; y: number; w: number; h: number} | undefined;
  * cursor marker would point at nothing: it's left off.
  */
 let gameCamera = false;
+/** Actions that send input, refused while macOS shows a password or permission prompt (releasing a held key or button is not). */
+const inputActions = new Set<string>([
+	'left_click',
+	'right_click',
+	'middle_click',
+	'double_click',
+	'triple_click',
+	'click_text',
+	'type',
+	'paste',
+	'key',
+	'scroll',
+	'left_click_drag',
+	'right_click_drag',
+	'middle_click_drag',
+	'left_mouse_down',
+	'hold_key',
+	'run_sequence',
+	'mouse_move_relative',
+	'aim',
+	'walk_to',
+]);
 const absolutePointerActions = new Set<string>(['mouse_move', 'left_click', 'right_click', 'middle_click', 'double_click', 'triple_click', 'left_click_drag', 'right_click_drag', 'middle_click_drag', 'left_mouse_down', 'left_mouse_up', 'click_text', 'scroll']);
 
 const sleepMs = async (ms: number) => new Promise<void>((resolve) => {
@@ -633,6 +656,10 @@ async function performAction(args: ActionArgs, space: ScreenSpace, show: Present
 
 	if (perceptionActions.has(action)) {
 		assertPerceptionSupported();
+	}
+
+	if (inputActions.has(action)) {
+		await assertNoSystemPrompt(action);
 	}
 
 	if ((action === 'hold_key' || action === 'wait') && (duration ?? 0) > 10) {
@@ -1570,6 +1597,10 @@ function scriptDeps(space: ScreenSpace, show: Presenter, {goal, pace, traced}: {
 	let steps = 0;
 	return {
 		async act(step: ResolvedStep) {
+			if (step.action === 'key_down' || step.action === 'sequence') {
+				await assertNoSystemPrompt(step.action);
+			}
+
 			if (step.action === 'key_down' || step.action === 'key_up') {
 				const keys = toKeys(step.text!);
 				show.key(step.text!, step.action === 'key_down' ? ' held' : ' released');

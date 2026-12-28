@@ -24,6 +24,11 @@
 //                                   box of that substring as {mx, my, mw, mh}
 //   thumb {x, y, w, h, maxw, rgb?}  grey thumbnail for change detection: {"w", "h", "gray": base64}; with rgb: true, {"w", "h", "rgb"} (3 bytes a pixel)
 //   pixel {x, y}                    {"hex": "#rrggbb"} in sRGB
+//   menus {app?}                    the commands of the app's menu bar, read without opening a menu:
+//                                   {"walk", "app", "pid", "complete": Bool, "commands": [{i, path: ["File"],
+//                                   title, en, key?}]}; press {walk, i} presses one
+//   sysprompt                       {"prompt"?: "SecurityAgent"}: a password or permission prompt of
+//                                   macOS on screen, by the process that shows it
 //   input {ops}                     post input events in order, from this long-lived process (no
 //                                   process start per call, so a game loop can steer every frame):
 //                                   ["rel", dx, dy] relative mouse motion, carried only in the delta
@@ -344,6 +349,108 @@ func press(_ req: [String: Any]) throws -> [String: Any] {
 
 	let err = AXUIElementPerformAction(elements[i], kAXPressAction as CFString)
 	return err == .success ? ["pressed": true] : ["pressed": false, "err": Int(err.rawValue)]
+}
+
+// --- Menu commands ---
+
+/// A longer menu is a list of the user's own things (history, bookmarks, fonts), not of commands.
+let maxMenuItems = 60
+/// A menu bar that takes longer to read is reported incomplete: with part of it missing, a name could
+/// look unique that isn't.
+let menuBudgetMs: Double = 1000
+
+/// Every command of the app's menu bar (the Apple menu left out: it is the system's). Items of a closed
+/// menu have no place on screen, so the window's tree never has them, but AXPress works on them as they are.
+func menus(_ req: [String: Any]) throws -> [String: Any] {
+	try requireAccessibility()
+	let (running, pid) = try (req["pid"] as? Int).map { (NSRunningApplication(processIdentifier: pid_t($0)), pid_t($0)) } ?? findApp(req["app"] as? String)
+	let app = AXUIElementCreateApplication(pid)
+	AXUIElementSetMessagingTimeout(app, 0.5)
+	let appName = running?.localizedName ?? "pid \(pid)"
+	var commands: [[String: Any]] = []
+	var elements: [AXUIElement] = []
+	let deadline = now() + menuBudgetMs
+	var complete = true
+	let attrs = ["AXRole", "AXTitle", "AXEnabled", "AXChildren", "AXMenuItemCmdChar", "AXMenuItemCmdModifiers"] as CFArray
+
+	func read(_ menu: AXUIElement, path: [String], depth: Int) {
+		guard depth < 5, complete, let items = copyAttribute(menu, kAXChildrenAttribute) as? [AXUIElement], items.count <= maxMenuItems else { return }
+		for item in items {
+			guard now() < deadline else { complete = false; return }
+			var raw: CFArray?
+			guard AXUIElementCopyMultipleAttributeValues(item, attrs, AXCopyMultipleAttributeOptions(rawValue: 0), &raw) == .success,
+			      let v = raw as [AnyObject]?, v.count == 6,
+			      axString(v[0]) == "AXMenuItem", let title = axString(v[1]), !title.isEmpty else { continue }
+			if let sub = (v[3] as? [AXUIElement])?.first {
+				read(sub, path: path + [title], depth: depth + 1)
+				continue
+			}
+
+			var command: [String: Any] = ["i": elements.count, "path": path, "title": title, "en": axBool(v[2]) ?? true]
+			// Printable keys only: Delete and arrows come as control characters with a glyph instead
+			if let char = axString(v[4]), let scalar = char.unicodeScalars.first, scalar.value >= 0x21, scalar.value != 0x7f {
+				// AXMenuItemCmdModifiers: 1 shift, 2 option, 4 control, 8 no command
+				let mods = (v[5] as? Int) ?? 0
+				var key = ""
+				if mods & 4 != 0 { key += "ctrl+" }
+				if mods & 2 != 0 { key += "alt+" }
+				if mods & 1 != 0 { key += "shift+" }
+				if mods & 8 == 0 { key += "cmd+" }
+				command["key"] = key + char.lowercased()
+			}
+
+			commands.append(command)
+			elements.append(item)
+		}
+	}
+
+	if let bar = copyAttribute(app, "AXMenuBar" as String).map({ $0 as! AXUIElement }),
+	   let titles = copyAttribute(bar, kAXChildrenAttribute) as? [AXUIElement] {
+		for (n, title) in titles.dropFirst().enumerated() {
+			guard complete, let name = axString(copyAttribute(title, kAXTitleAttribute)), !name.isEmpty,
+			      let menu = (copyAttribute(title, kAXChildrenAttribute) as? [AXUIElement])?.first else { continue }
+			// The app menu's only submenu is Services: other apps' commands, not this one's
+			read(menu, path: [name], depth: n == 0 ? 4 : 0)
+		}
+	} else {
+		complete = false
+	}
+
+	walkCounter += 1
+	walks[walkCounter] = elements
+	walks.removeValue(forKey: walkCounter - 4)
+	return ["walk": walkCounter, "app": appName, "pid": Int(pid), "complete": complete, "commands": commands]
+}
+
+// --- System prompts ---
+
+/// Processes whose windows are macOS's password, permission, Gatekeeper and log-in prompts. Those are
+/// the person's to answer; the server neither clicks nor types while one is on screen.
+let promptOwners: Set<String> = [
+	"com.apple.securityagent", "com.apple.tcc.authorizationpromptservice", "com.apple.usernotificationcenter",
+	"com.apple.coreservices.uiagent", "com.apple.localauthentication.uiagent",
+	"com.apple.accessibility.universalaccessauthwarn", "com.apple.loginwindow",
+]
+/// The same by process name: one running as another user has no bundle id to read.
+let promptNames: Set<String> = [
+	"securityagent", "authorizationpromptservice", "usernotificationcenter", "coreservicesuiagent",
+	"coreautha", "universalaccessauthwarn", "loginwindow",
+]
+
+func sysprompt() -> [String: Any] {
+	let windows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
+	for w in windows {
+		let b = w[kCGWindowBounds as String] as? [String: Double] ?? [:]
+		guard (b["Width"] ?? 0) >= 100, (b["Height"] ?? 0) >= 60, (w[kCGWindowAlpha as String] as? Double ?? 1) > 0 else { continue }
+		let pid = w[kCGWindowOwnerPID as String] as? pid_t ?? 0
+		let name = w[kCGWindowOwnerName as String] as? String
+		let bundle = NSRunningApplication(processIdentifier: pid)?.bundleIdentifier
+		if bundle.map({ promptOwners.contains($0.lowercased()) }) == true || name.map({ promptNames.contains($0.lowercased()) }) == true {
+			return ["prompt": name ?? bundle ?? "a system prompt"]
+		}
+	}
+
+	return [:]
 }
 
 /// Is node `i` of tree `walk` what a click at (x, y) would land on? True when the element the
@@ -730,6 +837,8 @@ func handle(_ req: [String: Any]) throws -> [String: Any] {
 	case "stream_stop": return try streamStop(req)
 	case "pixel": return try pixel(req)
 	case "input": return try input(req)
+	case "menus": return try menus(req)
+	case "sysprompt": return sysprompt()
 	case "matchapp":
 		// For the unit tests: which of `apps` ([[name, bundle, executable]]) `text` names
 		let apps = (req["apps"] as? [[Any]] ?? []).map { a in (a.count > 0 ? a[0] as? String : nil, a.count > 1 ? a[1] as? String : nil, a.count > 2 ? a[2] as? String : nil) }
